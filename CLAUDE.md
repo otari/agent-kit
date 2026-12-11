@@ -7,7 +7,19 @@ Claude Code, Codex/AGENTS.md and OpenClaw. **It is a generator, not a runtime**:
 
 Built for rune.ge (Laravel, Go, Nuxt and more; Jira-based; short-lived feature branches into the release branch).
 
+## How we work: Spec Kit
+The kit is developed spec-first with GitHub Spec Kit. The rules are in `.specify/memory/constitution.md`
+and override this file if the two ever disagree.
+- Every feature or behaviour change starts with `/speckit-specify`. Its spec goes in `specs/<timestamp>-<name>/`
+  on its own feature branch. Typo fixes and doc-only edits may skip the spec.
+- Order: specify → (clarify) → a person approves the spec → plan → a person approves the plan → tasks →
+  (analyze) → implement → smoke tests → docs.
+- A roadmap item or a note in `docs/design/` is the input for its spec. Once a spec exists, the roadmap entry
+  links to it.
+
 ## Read first
+- `.specify/memory/constitution.md` — the project's principles and workflow
+- `specs/` — specs for features in progress and shipped
 - `README.md` — user-facing documentation
 - `CHANGELOG.md` — every release, newest first
 - `docs/decisions.md` — why things are the way they are (read before changing a design)
