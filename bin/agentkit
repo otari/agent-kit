@@ -1,0 +1,1388 @@
+#!/usr/bin/env python3
+"""agent-kit: drop-in spec-driven multi-agent team for any project.
+
+Commands:
+  agentkit init   [--yes|--ask-all] [--name NAME] [--force]   ask only what was not detected, write agentkit.toml
+  agentkit sync   [--force] [--dry-run]     render role cards + runtime files from agentkit.toml
+  agentkit doctor                           check that the project matches agentkit.toml
+  agentkit skills [--project-view]          list available skills / the skills each agent gets here
+  agentkit setup                            install + initialise Spec Kit / OpenSpec (asks first)
+  agentkit version
+
+Run inside the project root (or pass --project PATH). Requires Python 3.11+ (stdlib only).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover
+    sys.exit("agentkit needs Python 3.11+ (tomllib).")
+
+KIT_ROOT = Path(__file__).resolve().parent.parent
+KIT_VERSION = (KIT_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+sys.path.insert(0, str(KIT_ROOT / "lib"))
+from agentkit_skills import (default_skills, framework_major, load_packs, pack_files, parse_spec,  # noqa: E402
+                             resolve, skill_md, skill_name, tooling_files)
+CONFIG_NAME = "agentkit.toml"
+OUT_DIR = ".agentkit"
+LOCK_NAME = "agentkit.lock.json"
+AGENTS_MD_BEGIN = "<!-- agent-kit:begin (managed block, do not edit by hand) -->"
+AGENTS_MD_END = "<!-- agent-kit:end -->"
+NOT_SET = "(not configured)"
+
+# role key in agentkit.toml -> (agent id / file name, short description, claude-code tools)
+ROLES = {
+    "orchestrator": ("orchestrator", "Top agent: runs the SDLC, delegates to sub-agents, enforces gates.", None),
+    "product_owner": ("product-owner",
+                      "Product Owner: writes and clarifies spec.md with testable acceptance criteria; does final acceptance. Use for the spec, clarify and acceptance phases.",
+                      "Read, Write, Edit, Glob, Grep, Bash"),
+    "backend": ("backend",
+                "Backend developer: backend plan/API contract and implementation of [BE] tasks with tests, keeping tests, lint and static analysis green.",
+                "Read, Write, Edit, Glob, Grep, Bash"),
+    "frontend": ("frontend",
+                 "Frontend developer: UI plan and implementation of [FE] tasks against the API contract, with tests.",
+                 "Read, Write, Edit, Glob, Grep, Bash"),
+    "qa": ("qa",
+           "QA engineer: test plan from acceptance criteria, integration/e2e tests, QA report and defects. Never fixes product code.",
+           "Read, Write, Edit, Glob, Grep, Bash"),
+    # tools None = inherit all tools, so the Jira agent gets the session's Jira/Atlassian MCP tools
+    "jira": ("jira",
+             "Jira agent: the only agent that talks to Jira. Verifies and claims intake issues, mirrors features, stories, tasks, bugs, statuses and fix versions, relays questions and reports human transitions. Never decides workflow.",
+             None),
+}
+
+JIRA_DEFAULT_STATUSES = {
+    "planning": "In planning", "spec": "Spec review", "spec_approved": "Spec approved",
+    "plan": "Plan review", "plan_approved": "Plan approved", "implement": "In development",
+    "qa": "In QA", "acceptance": "Acceptance", "release": "Ready for release", "released": "Released",
+}
+JIRA_DEFAULT_ISSUE_TYPES = {"feature": "Epic", "story": "Story", "task": "Task", "bug": "Bug"}
+WORKERS = [k for k in ROLES if k != "orchestrator"]
+
+
+# ---------------------------------------------------------------- helpers
+def die(msg: str) -> None:
+    sys.exit(f"agentkit: {msg}")
+
+
+def load_config(project: Path) -> dict:
+    path = project / CONFIG_NAME
+    if not path.exists():
+        die(f"no {CONFIG_NAME} in {project} — run `agentkit init` first")
+    try:
+        cfg = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as e:
+        die(f"{CONFIG_NAME} is not valid TOML: {e}")
+    for section in ("project", "roles", "commands", "gates"):
+        cfg.setdefault(section, {})
+    for key in ROLES:
+        cfg["roles"].setdefault(key, {})
+        cfg["roles"][key].setdefault("enabled", True)
+    cfg["roles"]["orchestrator"]["enabled"] = True
+    jira = cfg.setdefault("jira", {})
+    jira.setdefault("enabled", False)
+    cfg["roles"]["jira"]["enabled"] = bool(jira["enabled"])
+    if jira["enabled"]:
+        jira.setdefault("access", "atlassian-mcp")
+        jira.setdefault("intake_status", "Ready for agents")
+        jira.setdefault("claimed_status", "In spec")
+        jira.setdefault("needs_info_status", "Needs info")
+        jira.setdefault("allowed_groups", [])
+        jira.setdefault("intake_issue_types", ["Story", "Epic"])
+        jira.setdefault("poll_minutes", 15)
+        jira.setdefault("max_features_in_progress", 3)
+        jira["statuses"] = {**JIRA_DEFAULT_STATUSES, **jira.get("statuses", {})}
+        jira["issue_types"] = {**JIRA_DEFAULT_ISSUE_TYPES, **jira.get("issue_types", {})}
+        s = jira["statuses"]
+        jira["human_gate_statuses"] = [s["spec_approved"], s["plan_approved"], s["released"]]
+        jira["intake_jql"] = (f'project = {jira.get("project", "?")} AND status = "{jira["intake_status"]}" '
+                              f'AND (labels IS EMPTY OR labels != agent-claimed) ORDER BY priority DESC, created ASC')
+    cfg.setdefault("targets", {"claude_code": True, "codex": True, "openclaw": True})
+    # spec-driven framework: GitHub Spec Kit (default, also for configs written before 0.7) or OpenSpec
+    fw = cfg["project"].setdefault("spec_framework", "speckit")
+    fw_file = KIT_ROOT / "frameworks" / f"{fw}.toml"
+    if not fw_file.exists():
+        known = ", ".join(sorted(f.stem for f in (KIT_ROOT / "frameworks").glob("*.toml")))
+        die(f"project.spec_framework = '{fw}' is not supported (available: {known})")
+    cfg["sdd"] = tomllib.loads(fw_file.read_text(encoding="utf-8"))
+    cfg["project"].setdefault("specs_dir", cfg["sdd"]["specs_dir"])
+    cfg["project"].setdefault("constitution", cfg["sdd"]["principles_file"])
+    apply_numbering(cfg)
+    return cfg
+
+
+FEATURE_NUMBERING = ("timestamp", "jira-key", "sequential")
+
+
+def apply_numbering(cfg: dict) -> None:
+    """Spec Kit feature ids: sequential (Spec Kit's default; configs before 0.7.2), timestamp, or the Jira key."""
+    sdd, p = cfg["sdd"], cfg["project"]
+    if sdd["id"] == "speckit":
+        num = p.setdefault("feature_numbering", "sequential")
+        if num not in FEATURE_NUMBERING:
+            die(f"project.feature_numbering = '{num}' is not supported (use: {', '.join(FEATURE_NUMBERING)})")
+        if num == "jira-key" and not cfg["jira"]["enabled"]:
+            die('project.feature_numbering = "jira-key" needs the Jira agent (jira.enabled = true) — use "timestamp" instead')
+        if num == "timestamp":
+            sdd["feature_id_example"] = "20261209-143022-booking-refunds"
+            sdd["feature_id_rule"] = ("Spec Kit's timestamped folder name, e.g. `20261209-143022-booking-refunds` "
+                                      "(created by `/speckit.specify`; timestamps can't clash when people start features in parallel)")
+        elif num == "jira-key":
+            sdd["feature_id_example"] = "RUNE-412-booking-refunds"
+            sdd["feature_id_rule"] = ("the Jira key plus a short kebab-case name, e.g. `RUNE-412-booking-refunds`. "
+                                      "Give it to the Product Owner, who creates the folder with `/speckit.specify` and "
+                                      "`SPECIFY_FEATURE_DIRECTORY=specs/<id>` — never a new sequential number")
+            sdd["cmd_specify"] += (" — use exactly the folder name the Orchestrator gave you: "
+                                   "`SPECIFY_FEATURE_DIRECTORY=specs/<id>` (never let Spec Kit pick a number)")
+        else:
+            sdd["feature_id_rule"] += (" — sequential numbers can clash when two people start features in parallel: "
+                                       "`git fetch` first so Spec Kit sees the others' branches")
+    else:
+        p.pop("feature_numbering", None)
+    sdd["branch_example"] = (p.get("feature_branch_pattern") or "feature/{id}").replace(
+        "{jira_key}", "RUNE-412").replace("{id}", sdd["feature_id_example"])
+
+
+def enabled(cfg: dict, role: str) -> bool:
+    return bool(cfg["roles"][role].get("enabled", True))
+
+
+def lookup(ctx: dict, dotted: str):
+    cur = ctx
+    for part in dotted.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return None
+    return cur
+
+
+def fmt(value) -> str:
+    if value is None or value == "" or value == []:
+        return NOT_SET
+    if isinstance(value, list):
+        return ", ".join(f"`{v}`" for v in value)
+    return str(value)
+
+
+# computed blocks inserted verbatim (may legitimately be empty)
+RAW_KEYS = {"body", "extra_rules", "enabled_roles", "claude_subagents", "role_card_links", "kit_version", "repo_map", "layout_note", "context_line", "command_lines", "jira_status_map"}
+PLACEHOLDER = re.compile(r"\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}")
+
+
+def render(text: str, ctx: dict, warnings: list[str], where: str) -> str:
+    def sub(m):
+        key = m.group(1)
+        if key in RAW_KEYS or key.startswith("agent."):
+            val = lookup(ctx, key)
+            return "" if val is None else str(val)
+        if key.startswith("sdd."):            # framework profile text, inserted verbatim ("—" when the framework has none)
+            val = lookup(ctx, key)
+            if val is None:
+                warnings.append(f"{where}: unknown framework field {{{{{key}}}}}")
+            return str(val) if val else "—"
+        val = lookup(ctx, key)
+        parts = key.split(".")
+        disabled_role = parts[0] == "roles" and len(parts) > 1 and not lookup(ctx, f"roles.{parts[1]}.enabled")
+        if val is None and not disabled_role:
+            warnings.append(f"{where}: placeholder {{{{{key}}}}} has no value in agentkit.toml")
+        return fmt(val)
+
+    return PLACEHOLDER.sub(sub, text)
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+# ---------------------------------------------------------------- init
+def cmd_init(args) -> None:
+    sys.path.insert(0, str(KIT_ROOT / "lib"))
+    from agentkit_init import Asker, run_init, summarize
+
+    project = args.project
+    target = project / CONFIG_NAME
+    interactive = not args.yes and sys.stdin.isatty()
+    if not args.yes and not interactive:
+        print("stdin is not a terminal — using detected defaults (same as --yes)")
+
+    if target.exists() and not args.force:
+        if not interactive:
+            die(f"{CONFIG_NAME} already exists (use --force to overwrite)")
+        if not Asker(True).yes(f"{CONFIG_NAME} already exists. Overwrite it?", False):
+            die("nothing changed")
+
+    try:
+        text = run_init(project, KIT_VERSION, name=args.name, interactive=interactive, ask_all=args.ask_all)
+        print("\nSummary\n" + summarize(text))
+        if interactive:
+            print()
+        if interactive and not Asker(True).yes("Write agentkit.toml?", True):
+            die("nothing written")
+    except (KeyboardInterrupt, EOFError):
+        print()
+        die("cancelled — nothing written")
+
+    target.write_text(text, encoding="utf-8")
+    print(f"created {target}")
+    written = tomllib.loads(text)
+    if not any(written["roles"].get(r, {}).get("enabled") for r in ("backend", "frontend")):
+        print("note: no backend or frontend stack detected, so there are no developer agents yet — "
+              "run `agentkit init` interactively (or with --ask-all) once the project has code")
+
+    # optional: install + initialise the chosen spec-driven framework (asks first, never in --yes mode)
+    if interactive:
+        try:
+            setup_framework(project, written, Asker(True))
+        except (KeyboardInterrupt, EOFError):
+            print("\n  framework setup cancelled")
+        try:
+            from agentkit_rules import offer as offer_rules
+            cfg_now = load_config(project)
+            offer_rules(Asker(True), repo_roots(cfg_now, project)["coordination"], cfg_now)
+        except (KeyboardInterrupt, EOFError):
+            print("\n  skipped")
+
+    run_sync = False
+    if interactive:
+        try:
+            run_sync = Asker(True).yes("Run `agentkit sync` now?", True)
+        except (KeyboardInterrupt, EOFError):
+            print()
+    if run_sync:
+        cmd_sync(argparse.Namespace(project=project, force=False, dry_run=False))
+    cfg_now = load_config(project)
+    rb = cfg_now["project"].get("release_branch")
+    print("\nnext:")
+    if not run_sync:
+        print("  1. review agentkit.toml, then run `agentkit sync`")
+    print(f"  {'2' if not run_sync else '1'}. `agentkit doctor` — checks branches, paths, commands and project rules")
+    paths = setup_paths(cfg_now, project)
+    print(f"  {'3' if not run_sync else '2'}. commit the setup to {rb or 'your main branch'}, so every branch and developer has it "
+          "(agents never commit it — it isn't part of any task):")
+    print(f"       git add {' '.join(paths)}")
+    print('       git commit -m "chore: add agent-kit setup"')
+
+
+# ---------------------------------------------------------------- setup in git
+def setup_paths(cfg: dict, root: Path, coordination: bool = True) -> list[str]:
+    """agent-kit setup files that exist in this repo and belong in git (OpenClaw files ignore themselves)."""
+    cands = []
+    if coordination:
+        cands += [CONFIG_NAME, cfg["sdd"]["detect"]]
+    cands += [OUT_DIR]
+    if cfg["targets"].get("claude_code"):
+        cands.append(".claude")
+    if cfg["targets"].get("codex"):
+        cands.append("AGENTS.md")
+    return [c for c in dict.fromkeys(cands) if (root / c).exists()]
+
+
+def setup_git_state(cfg: dict, root: Path, coordination: bool = True) -> tuple[list[str], list[str], list[str]]:
+    """(paths, untracked, modified) for the setup files in this repo; empty lists outside git."""
+    paths = setup_paths(cfg, root, coordination)
+    if not paths or not (root / ".git").exists():
+        return paths, [], []
+    r = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=normal", "--", *paths],
+                       capture_output=True, text=True)
+    untracked, modified = [], []
+    for line in r.stdout.splitlines():
+        code, name = line[:2], line[3:].strip().strip('"')
+        (untracked if code == "??" else modified).append(name)
+    return paths, untracked, modified
+
+
+def commit_hint(paths: list[str], release_branch: str | None, verb: str = "add") -> str:
+    on = f"on {release_branch}: " if release_branch else ""
+    return f'{on}git add {" ".join(paths)} && git commit -m "chore: {verb} agent-kit setup"'
+
+
+# ---------------------------------------------------------------- sync
+class Writer:
+    """Writes generated files, refusing to clobber files edited by hand since the last sync."""
+
+    def __init__(self, project: Path, force: bool, dry_run: bool):
+        self.project = project
+        self.force = force
+        self.dry_run = dry_run
+        self.lock_path = project / OUT_DIR / LOCK_NAME
+        old = json.loads(self.lock_path.read_text(encoding="utf-8")) if self.lock_path.exists() else {}
+        self.old_files: dict = old.get("files", {})
+        self.files: dict = {}
+        self.skipped: list[str] = []
+        self.written: list[str] = []
+
+    def write(self, rel: str, content: str) -> None:
+        path = self.project / rel
+        self.files[rel] = sha(content)
+        if path.exists():
+            current = path.read_text(encoding="utf-8")
+            if current == content:
+                return
+            known = self.old_files.get(rel)
+            if not self.force and (known is None or sha(current) != known):
+                self.skipped.append(rel)
+                self.files[rel] = known or sha(current)
+                return
+        self.written.append(rel)
+        if not self.dry_run:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+
+    def remove_stale(self) -> list[str]:
+        removed = []
+        for rel, digest in self.old_files.items():
+            if rel in self.files or rel == "AGENTS.md":
+                continue
+            path = self.project / rel
+            if path.exists() and sha(path.read_text(encoding="utf-8")) == digest:
+                removed.append(rel)
+                if not self.dry_run:
+                    path.unlink()
+        return removed
+
+    def save_lock(self) -> None:
+        if self.dry_run:
+            return
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock_path.write_text(json.dumps({"kit_version": KIT_VERSION, "files": self.files}, indent=2) + "\n", encoding="utf-8")
+
+
+def is_multi(cfg: dict) -> bool:
+    return cfg["project"].get("layout", "single-repo") == "multi-repo"
+
+
+def repo_roots(cfg: dict, project: Path) -> dict[str, Path]:
+    """Repo key -> resolved root. Single-repo projects have only 'coordination' (= the project)."""
+    if not is_multi(cfg):
+        return {"coordination": project.resolve()}
+    repos = cfg.get("repos", {})
+    roots = {}
+    for key in ("coordination", "backend", "frontend"):
+        rel = repos.get(key, {}).get("path", ".")
+        roots[key] = (project / rel).resolve()
+    return roots
+
+
+def role_repo(cfg: dict, role: str) -> str:
+    if not is_multi(cfg):
+        return "coordination"
+    if role in ("backend", "frontend"):
+        return role
+    if role == "qa":
+        return cfg["roles"]["qa"].get("repo", "frontend")
+    return "coordination"
+
+
+def repo_map(cfg: dict, project: Path) -> str:
+    if not is_multi(cfg):
+        return ""
+    rows = ["| Repo | Name | Path (from the coordination repo) | Remote | Agents working there |", "|---|---|---|---|---|"]
+    hub = repo_roots(cfg, project)["coordination"]
+    for key in ("coordination", "backend", "frontend"):
+        r = cfg.get("repos", {}).get(key, {})
+        root = repo_roots(cfg, project)[key]
+        agents = ", ".join(f"`{ROLES[x][0]}`" for x in ROLES if enabled(cfg, x) and role_repo(cfg, x) == key) or "—"
+        rel = os.path.relpath(root, hub)
+        rows.append(f"| {key} | {r.get('name', NOT_SET)} | `{rel}` | {r.get('url') or NOT_SET} | {agents} |")
+    return "\n".join(rows)
+
+
+def location_section(cfg: dict, role: str, project: Path, written_into: str, absolute: bool = False) -> str:
+    """Where this role works, phrased for the repo the file is written into."""
+    if not is_multi(cfg):
+        return ""
+    roots = repo_roots(cfg, project)
+    key = role_repo(cfg, role)
+    name = cfg.get("repos", {}).get(key, {}).get("name", key)
+    if absolute:
+        where = f"`{roots[key]}`"
+    elif roots[key] == roots[written_into]:
+        where = "this repository"
+    else:
+        where = f"`{os.path.relpath(roots[key], roots[written_into])}` (relative to this repository)"
+    hub = "this repository" if roots["coordination"] == roots[written_into] else f"`{os.path.relpath(roots['coordination'], roots[written_into])}`"
+    return (f"\n## Location\n- You work in the **{key}** repo `{name}`: {where}.\n"
+            f"- Specs, plans, tasks and `state.json` are in the coordination repo: {hub}.\n")
+
+
+def role_context(cfg: dict, role: str, project: Path) -> dict:
+    ctx = {k: v for k, v in cfg.items()}
+    ctx["kit_version"] = KIT_VERSION
+    ctx["project"] = dict(cfg["project"], root=str(project.resolve()))
+    team = []
+    for r in WORKERS:
+        if enabled(cfg, r):
+            agent_id, desc, _ = ROLES[r]
+            where = f", repo: {role_repo(cfg, r)}" if is_multi(cfg) else ""
+            team.append(f"- `{agent_id}` — {desc} (runtime: {cfg['roles'][r].get('runtime', NOT_SET)}{where})")
+    ctx["enabled_roles"] = "\n".join(team)
+    rules = cfg["roles"][role].get("extra_rules") or []
+    ctx["extra_rules"] = ("\n## Project-specific rules\n" + "\n".join(f"- {r}" for r in rules)) if rules else ""
+    ctx["repo_map"] = repo_map(cfg, project)
+    ctx["jira_status_map"] = jira_status_map(cfg)
+    return ctx
+
+
+def jira_status_map(cfg: dict) -> str:
+    j = cfg.get("jira", {})
+    if not j.get("enabled"):
+        return ""
+    s = j["statuses"]
+    rows = [("intake: ready for the agents (set by a person)", j["intake_status"]),
+            ("intake check failed, reporter must add details", j["needs_info_status"]),
+            ("spec: claimed, Product Owner writing", j["claimed_status"]),
+            ("spec: waiting for human approval", s["spec"]),
+            ("spec approved (**set by a person**)", s["spec_approved"]),
+            ("plan: being written", s["planning"]),
+            ("plan: waiting for human approval", s["plan"]),
+            ("plan approved (**set by a person**)", s["plan_approved"]),
+            ("tasks + implement", s["implement"]),
+            ("qa", s["qa"]),
+            ("acceptance", s["acceptance"]),
+            ("release: PR(s) open, waiting for the human merge", s["release"]),
+            ("released (**set by a person** or release automation)", s["released"])]
+    return "| Workflow | Feature status |\n|---|---|\n" + "\n".join(f"| {a} | `{b}` |" for a, b in rows)
+
+
+def render_role(cfg: dict, role: str, project: Path, warnings: list[str]) -> str:
+    agent_id = ROLES[role][0]
+    ctx = role_context(cfg, role, project)
+    card = (KIT_ROOT / "roles" / f"{agent_id}.md").read_text(encoding="utf-8")
+    common = (KIT_ROOT / "roles" / "_common.md").read_text(encoding="utf-8")
+    body = render(card, ctx, warnings, f"roles/{agent_id}.md").rstrip() + "\n\n"
+    frag = KIT_ROOT / "roles" / "_multirepo" / f"{agent_id}.md"
+    if is_multi(cfg) and frag.exists():
+        body += render(frag.read_text(encoding="utf-8"), ctx, warnings, f"roles/_multirepo/{agent_id}.md").rstrip() + "\n\n"
+    if cfg.get("jira", {}).get("enabled"):
+        jfrag = KIT_ROOT / "roles" / "_jira" / ("orchestrator.md" if role == "orchestrator" else "common.md")
+        if role != "jira":
+            body += render(jfrag.read_text(encoding="utf-8"), ctx, warnings, f"roles/_jira/{jfrag.name}").rstrip() + "\n\n"
+    body += render(common, ctx, warnings, "roles/_common.md")
+    header = f"<!-- generated by agent-kit v{KIT_VERSION} from agentkit.toml — do not edit; run `agentkit sync` -->\n\n"
+    return header + body
+
+
+SPEC_SKILLS = {"speckit": "spec-writing", "openspec": "openspec-writing"}
+
+
+def spec_skill_mismatch(cfg: dict) -> tuple[str, str] | None:
+    """(listed, wanted) when the Product Owner's configured spec skill belongs to the other framework."""
+    want = SPEC_SKILLS.get(cfg["sdd"]["id"])
+    specs = cfg["roles"]["product_owner"].get("skills")
+    if not want or specs is None or not enabled(cfg, "product_owner"):
+        return None
+    for s in specs:
+        name = s.split("@")[0]
+        if name in SPEC_SKILLS.values() and name != want:
+            return s, want
+    return None
+
+
+def fix_spec_skill(cfg: dict, project: Path, packs: dict, dry_run: bool) -> str | None:
+    """Framework switched: swap the PO's spec skill in agentkit.toml (that token only) and in cfg."""
+    mm = spec_skill_mismatch(cfg)
+    if not mm:
+        return None
+    listed, want = mm
+    new = f"{want}@{packs[want]['major']}" if want in packs else want
+    po = cfg["roles"]["product_owner"]
+    po["skills"] = [new if s == listed else s for s in po["skills"]]
+    path = project / CONFIG_NAME
+    text = path.read_text(encoding="utf-8")
+    m = re.search(r"(?ms)^\[roles\.product_owner\][ \t]*\n.*?(?=^\[|\Z)", text)
+    section = m.group(0) if m else ""
+    token = re.compile(r'"' + re.escape(listed) + r'"')
+    if not section or not token.search(section):
+        return (f"the Product Owner lists '{listed}', but the project uses {cfg['sdd']['name']} — using '{new}' for now; "
+                f"change it in agentkit.toml")
+    if not dry_run:
+        path.write_text(text[:m.start()] + token.sub(f'"{new}"', section, count=1) + text[m.end():], encoding="utf-8")
+    return (f"updated agentkit.toml → roles.product_owner.skills: '{listed}' → '{new}' "
+            f"(the project uses {cfg['sdd']['name']})")
+
+
+def role_skills(cfg: dict, role: str, packs: dict) -> tuple[list[dict], list[str]]:
+    """Resolved skill packs for a role: configured `skills`, or the defaults for its stack when the key is absent."""
+    if role == "orchestrator" or not enabled(cfg, role):
+        return [], []
+    specs = cfg["roles"][role].get("skills")
+    if specs is None:
+        specs = default_skills(role, cfg, packs)
+    return resolve(list(specs), packs)
+
+
+def skills_section(role: str, metas: list[dict], claude: bool) -> str:
+    if not metas:
+        return ""
+    agent_id = ROLES[role][0]
+    lines = ["", "## Your skills (industry standards for this stack)",
+             "Before starting a task, read the `core.md` of each skill below. Before reporting done, go through each "
+             "`checklist.md`. Open `reference/` files when the task touches that topic; `avoid.md` lists outdated patterns.",
+             "The project's constitution and `extra_rules` override any skill rule.", ""]
+    for m in metas:
+        base = f"{OUT_DIR}/skills/{agent_id}/{m['name']}"
+        extra = f" — Claude Code skill `{skill_name(role, m['name'])}`" if claude else ""
+        lines.append(f"- **{m['title']}** (v{m['version']}): `{base}/core.md`, `{base}/checklist.md`{extra}")
+    return "\n".join(lines) + "\n"
+
+
+def strip_header(text: str) -> str:
+    return text.split("\n", 2)[2] if text.startswith("<!-- generated") else text
+
+
+def write_agents_md(w: "Writer", block: str) -> None:
+    agents_md = w.project / "AGENTS.md"
+    existing = agents_md.read_text(encoding="utf-8") if agents_md.exists() else ""
+    managed = f"{AGENTS_MD_BEGIN}\n{block}\n{AGENTS_MD_END}"
+    if AGENTS_MD_BEGIN in existing and AGENTS_MD_END in existing:
+        pre, rest = existing.split(AGENTS_MD_BEGIN, 1)
+        new = pre + managed + rest.split(AGENTS_MD_END, 1)[1]
+    else:
+        new = (existing.rstrip() + "\n\n" if existing.strip() else "") + managed + "\n"
+    if new != existing:
+        w.written.append("AGENTS.md (managed block)")
+        if not w.dry_run:
+            agents_md.write_text(new, encoding="utf-8")
+
+
+def spec_kit_options(root: Path) -> tuple[Path, dict | None]:
+    f = root / ".specify" / "init-options.json"
+    try:
+        return f, json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return f, None
+
+
+def spec_kit_numbering_value(cfg: dict) -> str | None:
+    """What Spec Kit's own setting must say. Jira keys are passed explicitly; if an agent forgets, timestamps still can't clash."""
+    num = cfg["project"].get("feature_numbering")
+    return None if num is None else ("sequential" if num == "sequential" else "timestamp")
+
+
+def sync_spec_kit_numbering(cfg: dict, hub_root: Path, dry_run: bool) -> str | None:
+    """Keep .specify/init-options.json → feature_numbering in step with agentkit.toml (only that one key)."""
+    want = spec_kit_numbering_value(cfg)
+    if want is None:
+        return None
+    f, data = spec_kit_options(hub_root)
+    if data is None or data.get("feature_numbering") == want:
+        return None
+    if not dry_run:
+        data["feature_numbering"] = want
+        data.pop("branch_numbering", None)
+        f.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return f"updated .specify/init-options.json → feature_numbering = \"{want}\" (Spec Kit's own setting)"
+
+
+def cmd_sync(args) -> None:
+    project = args.project
+    cfg = load_config(project)
+    if cfg.get("kit_version") and cfg["kit_version"] != KIT_VERSION:
+        print(f"note: agentkit.toml was created for kit v{cfg['kit_version']}, kit is v{KIT_VERSION} — "
+              f"review CHANGELOG.md, then set kit_version = \"{KIT_VERSION}\"")
+    warnings: list[str] = []
+    multi = is_multi(cfg)
+    targets = cfg["targets"]
+    active = [r for r in ROLES if enabled(cfg, r)]
+    roots = repo_roots(cfg, project)
+    hub_root = roots["coordination"]
+
+    # one writer per distinct repo root that exists
+    writers: dict[Path, Writer] = {}
+    repo_of_root: dict[Path, str] = {}
+    for key, root in roots.items():
+        if not root.is_dir():
+            warnings.append(f"{key} repo not found at {root} — skipped (clone it there or fix repos.{key}.path)")
+            continue
+        if root not in writers:
+            writers[root] = Writer(root, args.force, args.dry_run)
+            repo_of_root[root] = key
+    if hub_root not in writers:
+        die(f"coordination repo not found at {hub_root}")
+    hub = writers[hub_root]
+
+    packs = load_packs(KIT_ROOT)
+    spec_msg = fix_spec_skill(cfg, project, packs, args.dry_run)
+    if spec_msg:
+        print(("[dry-run] " if args.dry_run else "") + spec_msg)
+    skills_of: dict[str, list[dict]] = {}
+    for role in active:
+        metas, problems = role_skills(cfg, role, packs)
+        skills_of[role] = metas
+        warnings += [f"roles.{role}.skills: {m}" for m in problems]
+    cards = {role: render_role(cfg, role, project, warnings) + skills_section(role, skills_of[role], bool(targets.get("claude_code")))
+             for role in active}
+    base_ctx = role_context(cfg, "orchestrator", project)
+    workflow_files = sorted(f for f in (KIT_ROOT / "workflow").iterdir() if f.is_file())
+    agent_tmpl = (KIT_ROOT / "adapters" / "claude-code" / "agent.md.tmpl").read_text(encoding="utf-8")
+    block_tmpl = (KIT_ROOT / "adapters" / "codex" / "AGENTS.block.md.tmpl").read_text(encoding="utf-8")
+
+    for root, w in writers.items():
+        here = repo_of_root[root]
+        is_hub = root == hub_root
+        # roles whose files go into this repo: the hub gets every role; another repo gets the roles working in it
+        roles_here = active if is_hub else [r for r in active if roots[role_repo(cfg, r)] == root]
+        if not roles_here:
+            continue
+
+        # 1. rendered role cards + workflow (runtime-neutral, committed)
+        for role in roles_here:
+            w.write(f"{OUT_DIR}/roles/{ROLES[role][0]}.md", cards[role] + location_section(cfg, role, project, here))
+        for f in workflow_files:
+            text = f.read_text(encoding="utf-8")
+            if f.suffix == ".md":                 # the workflow description follows the chosen framework
+                text = render(text, base_ctx, warnings, f"workflow/{f.name}")
+            w.write(f"{OUT_DIR}/workflow/{f.name}", text)
+
+        # 1b. skills (runtime-neutral copies, committed) + recommended tooling configs
+        for role in roles_here:
+            agent_id = ROLES[role][0]
+            for meta in skills_of.get(role, []):
+                for rel, text in pack_files(meta):
+                    w.write(f"{OUT_DIR}/skills/{agent_id}/{meta['name']}/{rel}", text)
+                for fname, text in tooling_files(meta):
+                    w.write(f"{OUT_DIR}/tooling/{fname}", text)
+
+        # 2. Claude Code
+        if targets.get("claude_code"):
+            for role in roles_here:
+                for meta in skills_of.get(role, []):
+                    name, md = skill_md(role, meta)
+                    w.write(f".claude/skills/{name}/SKILL.md", md)
+                    for rel, text in pack_files(meta):
+                        if rel != "core.md":
+                            w.write(f".claude/skills/{name}/{rel}", text)
+            subagents = []
+            for role in roles_here:
+                if role == "orchestrator":
+                    continue
+                agent_id, desc, tools = ROLES[role]
+                # a model only means something to its own runtime: Claude Code files get it only for claude-code roles
+                model = (cfg["roles"][role].get("model") or "") if cfg["roles"][role].get("runtime") == "claude-code" else ""
+                ctx = dict(base_ctx, agent={"id": agent_id, "description": json.dumps(desc, ensure_ascii=False),  # quoted: YAML-safe
+                                             "tools_line": f"tools: {tools}\n" if tools else "",
+                                             "skills_line": (f"skills: {', '.join(skill_name(role, m['name']) for m in skills_of.get(role, []))}\n"
+                                                             if skills_of.get(role) else ""),
+                                             "model_line": f"model: {model}\n" if model else ""},
+                           body=strip_header(cards[role]) + location_section(cfg, role, project, here))
+                w.write(f".claude/agents/{agent_id}.md", render(agent_tmpl, ctx, warnings, "claude-code/agent.md.tmpl"))
+                subagents.append(f"- `{agent_id}` — {desc}")
+            if is_hub:
+                orch = (KIT_ROOT / "adapters" / "claude-code" / "orchestrate.md.tmpl").read_text(encoding="utf-8")
+                extra = ""
+                if multi:
+                    others = [f"`{os.path.relpath(r, hub_root)}`" for k, r in roots.items() if r != hub_root]
+                    if others:
+                        extra = ("\n\nThe other repos must be reachable from this session — start Claude Code here with "
+                                 + " ".join(f"`--add-dir {o.strip('`')}`" for o in others) + ".")
+                ctx = dict(base_ctx, claude_subagents="\n".join(subagents) + extra, body=strip_header(cards["orchestrator"]))
+                w.write(".claude/commands/orchestrate.md", render(orch, ctx, warnings, "claude-code/orchestrate.md.tmpl"))
+
+        # 3. AGENTS.md managed block (Codex and other AGENTS.md readers)
+        if targets.get("codex"):
+            links = "\n".join(f"- **{ROLES[r][0]}** → `{OUT_DIR}/roles/{ROLES[r][0]}.md`" for r in roles_here)
+            if not multi:
+                note = ""
+            elif is_hub:
+                note = "\nThis is the **coordination** repo of a multi-repo project.\n\n" + repo_map(cfg, project) + "\n"
+            else:
+                rel = os.path.relpath(hub_root, root)
+                note = (f"\nThis is the **{here}** repo of a multi-repo project. Specs, plans, tasks and `state.json` live in the "
+                        f"coordination repo `{cfg['repos']['coordination'].get('name')}` (`{rel}`); the Orchestrator assigns the work.\n")
+            c = cfg["commands"]
+            fmtc = lambda k: f"`{c.get(k)}`" if c.get(k) else NOT_SET
+            be_line = f"- Tests: {fmtc('test')} · Lint: {fmtc('lint')} · Static analysis: {fmtc('static_analysis')}"
+            fe_line = f"- Frontend tests: {fmtc('frontend_test')} · Frontend lint: {fmtc('frontend_lint')} · Build: {fmtc('build')}"
+            e2e_line = f"- E2E: {fmtc('e2e')}"
+            if is_hub:
+                sdd = cfg["sdd"]
+                context = (f"Spec-driven framework: **{sdd['name']}**. {sdd['principles_title']}: `{cfg['project'].get('constitution')}`. "
+                           f"Each {sdd['feature_word']}: `{sdd['feature_dir']}/`.")
+                cmd_lines = [be_line, fe_line + f" · E2E: {fmtc('e2e')}"]
+            else:
+                rel = os.path.relpath(hub_root, root)
+                sdd = cfg["sdd"]
+                context = (f"Specs ({sdd['name']}) are in the coordination repo: {sdd['principles_name']} "
+                           f"`{rel}/{cfg['project'].get('constitution')}`, {sdd['feature_word']}s in `{rel}/{sdd['feature_dir']}/`.")
+                cmd_lines = []
+                if roots["backend"] == root:
+                    cmd_lines.append(be_line)
+                if roots["frontend"] == root:
+                    cmd_lines.append(fe_line)
+                if enabled(cfg, "qa") and roots[role_repo(cfg, "qa")] == root:
+                    cmd_lines.append(e2e_line)
+            ctx = dict(base_ctx, role_card_links=links, layout_note=note, context_line=context, command_lines="\n".join(cmd_lines))
+            write_agents_md(w, render(block_tmpl, ctx, warnings, "codex/AGENTS.block.md.tmpl").rstrip())
+
+    # 4. OpenClaw (host-specific, git-ignored) — only in the coordination repo
+    if targets.get("openclaw"):
+        prefix = cfg["project"].get("openclaw_prefix", re.sub(r"[^a-z0-9]+", "-", str(cfg["project"].get("name", "project")).lower()).strip("-") + "-")
+        oc_dir = f"{OUT_DIR}/openclaw"
+        hub.write(f"{oc_dir}/.gitignore", "*\n")
+        team_ids = [prefix + ROLES[r][0] for r in active if r != "orchestrator"]
+        entries = []
+        for role in active:
+            agent_id = ROLES[role][0]
+            full_id = prefix + agent_id
+            ws = (hub_root / oc_dir / "workspaces" / full_id).resolve()
+            work_root = roots[role_repo(cfg, role)]
+            loc = (location_section(cfg, role, project, "coordination", absolute=True) if multi else
+                   f"\n\n## Project location\nProject root: `{project.resolve()}` — work only inside it (or the worktree you are given).\n")
+            hub.write(f"{oc_dir}/workspaces/{full_id}/AGENTS.md", cards[role] + loc)
+            for meta in skills_of.get(role, []):
+                _, md = skill_md(role, meta)
+                hub.write(f"{oc_dir}/workspaces/{full_id}/skills/{meta['name']}/SKILL.md", md)
+                for rel, text in pack_files(meta):
+                    if rel != "core.md":
+                        hub.write(f"{oc_dir}/workspaces/{full_id}/skills/{meta['name']}/{rel}", text)
+            r_cfg = cfg["roles"][role]
+            runtime = r_cfg.get("runtime", "openclaw")
+            model = r_cfg.get("model") or ""
+            lines = [f"    {{ // {agent_id} — runtime: {runtime}" + (f" — works in {work_root}" if multi else "")
+                     + (f" — skills: {', '.join(m['name'] for m in skills_of.get(role, []))} (in its workspace skills/)" if skills_of.get(role) else "")]
+            lines.append(f'      id: "{full_id}",')
+            lines.append(f'      workspace: "{ws}",')
+            if model and runtime == "openclaw":
+                lines.append(f'      model: "{model}",   // must be allowed in agents.defaults.models; omit to use the gateway default')
+            elif runtime == "openclaw":
+                lines.append("      // model: not set → the gateway's primary model + fallbacks")
+            elif model:
+                lines.append(f'      // model "{model}" is chosen inside the {runtime} harness, not here')
+            if role == "orchestrator":
+                lines.append('      tools: { profile: "coding" },   // includes sessions_spawn / subagents')
+                lines.append(f"      subagents: {{ allowAgents: {json.dumps(team_ids)}, requireAgentId: true }},")
+            else:
+                lines.append('      tools: { profile: "coding", deny: ["sessions_spawn", "subagents"] },   // workers never delegate')
+            if runtime not in ("openclaw", "", None):
+                lines.append(f'      // TODO: run via ACP harness "{runtime}" — enable ACP + backend plugin, set runtime per your OpenClaw version docs')
+            lines.append("    },")
+            entries.append("\n".join(lines))
+        snippet = (f"// generated by agent-kit v{KIT_VERSION} for {cfg['project'].get('name')} — merge into openclaw.json → agents.list\n"
+                   f"// Verify key names against https://docs.openclaw.ai/tools/subagents for your installed version.\n"
+                   "{\n  agents: {\n    list: [\n" + "\n".join(entries) + "\n    ]\n  }\n}\n")
+        hub.write(f"{oc_dir}/agents.json5", snippet)
+
+    tag = "[dry-run] " if args.dry_run else ""
+    changed = False
+    msg = sync_spec_kit_numbering(cfg, hub_root, args.dry_run)
+    if msg:
+        print(f"{tag}{msg}")
+        changed = True
+    from agentkit_rules import status as rules_status, write_hint
+    state, detail = rules_status(hub_root, cfg)
+    if state != "ready":
+        print(f"warn: {cfg['sdd']['principles_title']} not ready ({detail}) — the Orchestrator won't start features; "
+              + ("review the draft" if state == "draft" else write_hint(cfg)))
+    for root, w in writers.items():
+        removed = w.remove_stale()
+        w.save_lock()
+        label = f"[{root.name}] " if multi and len(writers) > 1 else ""
+        for rel in w.written:
+            print(f"{tag}wrote   {label}{rel}")
+        for rel in removed:
+            print(f"{tag}removed {label}{rel} (role disabled or target turned off)")
+        for rel in w.skipped:
+            print(f"skipped {label}{rel} — edited by hand since last sync (move changes to agentkit.toml extra_rules, or use --force)")
+        changed = changed or bool(w.written or removed or w.skipped)
+    for msg in sorted(set(warnings)):
+        print(f"warning: {msg}")
+    if not changed:
+        print("everything up to date")
+    else:
+        _, untracked, modified = setup_git_state(cfg, hub_root)
+        if untracked or modified:
+            print(f"review the changes and commit them: {commit_hint(setup_paths(cfg, hub_root), None)}")
+
+
+# ---------------------------------------------------------------- doctor
+class Report:
+    """Collects doctor findings per section, prints them in one layout at the end."""
+    GLYPH = {"ok": "✓", "warn": "!", "bad": "✗", "info": "·"}
+    COLOR = {"ok": "32", "warn": "33", "bad": "31", "info": "2"}
+
+    def __init__(self) -> None:
+        self.sections: list[list] = []          # [title, note, entries]
+        self.color = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+        self.current = 0
+        self.section("Project", "fix once, commit")
+
+    def section(self, title: str, note: str = "") -> None:
+        """Make `title` the current section (created on first use, never duplicated)."""
+        for i, s in enumerate(self.sections):
+            if s[0] == title:
+                self.current = i
+                if note and not s[1]:
+                    s[1] = note
+                return
+        self.sections.append([title, note, []])
+        self.current = len(self.sections) - 1
+
+    def add(self, level: str, msg: str, hint: str = "", section: str | None = None) -> None:
+        if section:
+            keep = getattr(self, "current", 0)
+            self.section(section)
+            self.sections[self.current][2].append((level, msg, hint))
+            self.current = keep
+        else:
+            self.sections[self.current][2].append((level, msg, hint))
+
+    def _c(self, code: str, s: str) -> str:
+        return f"\033[{code}m{s}\033[0m" if self.color else s
+
+    def count(self, level: str) -> int:
+        return sum(1 for s in self.sections for e in s[2] if e[0] == level)
+
+    def render(self, head: str, sub: str) -> None:
+        print(self._c("1", head))
+        print(self._c("2", sub))
+        for title, note, entries in self.sections:
+            if not entries:
+                continue
+            print()
+            print(self._c("1", title) + (self._c("2", f"  — {note}") if note else ""))
+            for level, msg, hint in entries:
+                print(f"  {self._c(self.COLOR[level], self.GLYPH[level])} {msg}")
+                if hint:
+                    print(self._c("2", f"      → {hint}"))
+        bad, warn = self.count("bad"), self.count("warn")
+        print()
+        if bad:
+            line = f"✗ {bad} problem{'s' if bad != 1 else ''}" + (f" · ! {warn} warning{'s' if warn != 1 else ''}" if warn else "")
+            print(self._c("1;31", line) + self._c("2", " — fix the ✗ lines first"))
+        elif warn:
+            print(self._c("1;33", f"! {warn} warning{'s' if warn != 1 else ''}") + self._c("2", " — agents can work; worth a look"))
+        else:
+            print(self._c("1;32", "✓ all good"))
+
+
+_REPORT: Report | None = None
+
+
+def _section(title: str, note: str = "") -> None:
+    if _REPORT is not None:
+        _REPORT.section(title, note)
+    else:
+        print(f"\n{title.lower()}")
+
+
+def check_models(cfg: dict, ok, bad, warn, header: bool = True) -> None:
+    from agentkit_models import model_ok
+    if header:
+        _section("Models")
+    for role in ROLES:
+        if not enabled(cfg, role):
+            continue
+        rc = cfg["roles"][role]
+        runtime, model = rc.get("runtime", "openclaw"), rc.get("model") or ""
+        good, msg = model_ok(runtime, model)
+        line = f"{ROLES[role][0]} model: {msg} ({runtime})"
+        if good is True:
+            ok(line)
+        elif good is False:
+            bad(line)
+        else:
+            warn(line)
+
+
+def check_skills(cfg: dict, roots: dict, project: Path, ok, bad, warn) -> None:
+    packs = load_packs(KIT_ROOT)
+    _section("Skills", "per agent")
+    all_cmds = " ".join(str(v) for v in cfg.get("commands", {}).values())
+    for role in ROLES:
+        if role == "orchestrator" or not enabled(cfg, role):
+            continue
+        metas, problems = role_skills(cfg, role, packs)
+        for msg in problems:
+            bad(f"{role}: {msg}", "fix roles.%s.skills (see `agentkit skills`)" % role)
+        if not metas:
+            warn(f"{role}: no skills — the agent works without stack standards")
+            continue
+        ok(f"{ROLES[role][0]}: {', '.join(m['name'] + '@' + str(m['major']) for m in metas)}")
+        # framework version covered?
+        main = metas[-1]
+        cov = main.get("covers", {})
+        have = framework_major(cfg["roles"][role].get("framework_version"))
+        if have is not None and cov.get("min") is not None and have < float(cov["min"]):
+            warn(f"{role}: skill '{main['name']}' covers {cov.get('framework')} >= {cov['min']}, project uses {have:g} — "
+                 f"some rules (see its avoid.md) may not apply")
+        # recommended tools present?
+        root = roots.get(role_repo(cfg, role), project)
+        seen_tools: set[str] = set()
+        for rec in [r for m in metas for r in m.get("recommends", [])]:
+            tool = rec.get("tool", "")
+            if tool in seen_tools:
+                continue
+            seen_tools.add(tool)
+            found = (tool in all_cmds or shutil.which(tool) or (root / "vendor" / "bin" / tool).exists()
+                     or (root / "node_modules" / ".bin" / tool).exists())
+            if not found:
+                warn(f"{ROLES[role][0]}: recommended tool '{tool}' not set up", rec.get("hint", ""))
+
+
+JIRA_PERMISSIONS = ["BROWSE_PROJECTS", "CREATE_ISSUES", "EDIT_ISSUES", "TRANSITION_ISSUES", "ADD_COMMENTS", "LINK_ISSUES"]
+
+
+_JIRA_CLIENTS: dict = {}
+
+
+def jira_get(site: str, path: str, email: str, token: str):
+    """GET a Jira Cloud REST v3 endpoint (classic or scoped token). Returns (status, json-or-None)."""
+    from agentkit_jira import Jira
+    client = _JIRA_CLIENTS.setdefault((site, email, token), Jira(site, email, token))
+    return client.get(path)
+
+
+def check_jira(cfg: dict, ok, bad, warn, machine_warn=None) -> int:
+    """Config checks always; live checks against Jira when JIRA_EMAIL + JIRA_API_TOKEN are set. Returns problems found."""
+    from urllib.parse import quote
+    problems = 0
+
+    def fail(msg, hint=""):
+        nonlocal problems
+        problems += 1
+        bad(msg, hint)
+
+    j = cfg["jira"]
+    site, key = j.get("site", ""), j.get("project", "")
+    if not site.startswith("https://"):
+        (warn if site.startswith("http://") else fail)(f"jira.site '{site}' should be an https:// URL")
+    if not key or not key.isalnum() or not key[0].isalpha():
+        fail(f"jira.project '{key}' is not a valid project key", "letters and digits, starting with a letter, e.g. RUNE")
+    if not j.get("allowed_groups"):
+        fail("jira.allowed_groups is empty", "list the Jira groups allowed to hand issues to the agents")
+    human = set(j["human_gate_statuses"])
+    for name in ("intake_status", "claimed_status", "needs_info_status"):
+        if j.get(name) in human:
+            fail(f"jira.{name} '{j.get(name)}' is also a human-gate status", "agents must never set human-gate statuses")
+    if ("{jira_key}" not in cfg["project"].get("feature_branch_pattern", "")
+            and cfg["project"].get("feature_numbering") != "jira-key"):
+        warn("feature_branch_pattern has no {jira_key} — Jira will not link branches and PRs automatically")
+    ok(f"jira config for {key} at {site} (access: {j.get('access')})")
+
+    email, token = os.environ.get("JIRA_EMAIL"), os.environ.get("JIRA_API_TOKEN")
+    if not (email and token):
+        (machine_warn or warn)("Jira not checked live — JIRA_EMAIL / JIRA_API_TOKEN not set",
+                               "create a token as the agents' Jira account at "
+                               "https://id.atlassian.com/manage-profile/security/api-tokens, then export both")
+        return problems
+    try:
+        status, proj = jira_get(site, f"/rest/api/3/project/{quote(key)}", email, token)
+    except Exception as e:  # network, DNS, TLS, proxy
+        warn(f"could not reach Jira at {site}: {e}")
+        return problems
+    if status == 401:
+        fail("Jira rejected the credentials (401)", "check JIRA_EMAIL / JIRA_API_TOKEN of the service account")
+        return problems
+    if status != 200:
+        fail(f"project {key} not found or not visible to the service account (HTTP {status})")
+        return problems
+    ok(f"project {key} reachable: {proj.get('name', key)}")
+
+    status, types = jira_get(site, f"/rest/api/3/project/{quote(key)}/statuses", email, token)
+    if status == 200 and isinstance(types, list):
+        by_type = {it.get("name"): {s.get("name") for s in it.get("statuses", [])} for it in types}
+        for role_name, type_name in j["issue_types"].items():
+            (ok if type_name in by_type else lambda m: fail(m, "create it or fix [jira.issue_types]"))(
+                f"issue type '{type_name}' ({role_name})" + ("" if type_name in by_type else " not in project"))
+        feature_statuses = by_type.get(j["issue_types"]["feature"], set())
+        needed = list(j["statuses"].values())
+        missing = [s for s in needed if s not in feature_statuses]
+        if missing:
+            fail(f"{j['issue_types']['feature']} workflow lacks statuses: {', '.join(missing)}",
+                 "add them to the workflow (see <kit>/adapters/jira/README.md) or fix [jira.statuses]")
+        else:
+            ok(f"{j['issue_types']['feature']} workflow has all {len(needed)} phase statuses")
+        for t_name in j["intake_issue_types"]:
+            have = by_type.get(t_name)
+            if have is None:
+                fail(f"intake issue type '{t_name}' not in project")
+                continue
+            lack = [s for s in (j["intake_status"], j["claimed_status"], j["needs_info_status"]) if s not in have]
+            if lack:
+                fail(f"'{t_name}' workflow lacks intake statuses: {', '.join(lack)}")
+            else:
+                ok(f"'{t_name}' workflow has the intake statuses")
+    else:
+        warn(f"could not read the project's statuses (HTTP {status})")
+
+    for g in j.get("allowed_groups", []):
+        status, res = jira_get(site, f"/rest/api/3/groups/picker?query={quote(g)}&maxResults=50", email, token)
+        names = {x.get("name") for x in (res or {}).get("groups", [])} if status == 200 else set()
+        if status != 200:
+            warn(f"could not check group '{g}' (HTTP {status})")
+        elif g in names:
+            ok(f"group '{g}' exists")
+        else:
+            fail(f"group '{g}' not found in Jira", "fix jira.allowed_groups")
+
+    status, perms = jira_get(site, f"/rest/api/3/mypermissions?projectKey={quote(key)}&permissions={','.join(JIRA_PERMISSIONS)}", email, token)
+    if status == 200 and perms:
+        lacking = [pname for pname in JIRA_PERMISSIONS if not perms.get("permissions", {}).get(pname, {}).get("havePermission")]
+        if lacking:
+            fail(f"service account lacks permissions: {', '.join(lacking)}")
+        else:
+            ok("service account has the permissions the Jira agent needs")
+    else:
+        warn(f"could not check the service account's permissions (HTTP {status})")
+    return problems
+
+
+def check_numbering(cfg: dict, home: Path, ok, bad, warn) -> None:
+    """Spec Kit feature ids: duplicate sequential numbers, Spec Kit's own setting, Jira key in two places."""
+    p = cfg["project"]
+    num = p.get("feature_numbering")
+    if num is None:
+        return
+    specs = home / p.get("specs_dir", "specs")
+    seen: dict[str, list[str]] = {}
+    if specs.is_dir():
+        for d in specs.iterdir():
+            m = re.match(r"(\d{3,})-", d.name)
+            if d.is_dir() and m and not re.match(r"\d{8}-\d{6}-", d.name):
+                seen.setdefault(m.group(1), []).append(d.name)
+    dupes = {n: names for n, names in seen.items() if len(names) > 1}
+    for n, names in sorted(dupes.items()):
+        bad(f"two features share number {n}: {', '.join(sorted(names))}",
+            "rename one folder (and its branch) to a free number, or switch to timestamp / jira-key numbering")
+    want = spec_kit_numbering_value(cfg)
+    _, data = spec_kit_options(home)
+    if data is not None and data.get("feature_numbering", data.get("branch_numbering")) != want:
+        warn(f"Spec Kit's own setting says feature_numbering = \"{data.get('feature_numbering')}\", agentkit.toml says "
+             f"\"{num}\" — run `agentkit sync`")
+    if num == "sequential":
+        warn("feature ids: sequential — two people starting features at once get the same number",
+             'set project.feature_numbering = "timestamp" (or "jira-key" with Jira)')
+    elif not dupes:
+        ok(f"feature ids: {num}")
+    if num == "jira-key" and "{jira_key}" in p.get("feature_branch_pattern", ""):
+        warn("feature_branch_pattern has {jira_key} while the feature id already starts with the Jira key — "
+             "branches will repeat it; use \"feature/{id}\"")
+
+
+def cmd_doctor(args) -> None:
+    global _REPORT
+    project = args.project
+    cfg = load_config(project)
+    rep = _REPORT = Report()
+    MACHINE = "This machine"
+    rep.sections.append([MACHINE, "each developer fixes their own; nothing to commit", []])
+
+    def ok(msg):
+        rep.add("ok", msg)
+
+    def bad(msg, hint=""):
+        rep.add("bad", msg, hint)
+
+    def warn(msg, hint=""):
+        rep.add("warn", msg, hint)
+
+    def info(msg, hint=""):
+        rep.add("info", msg, hint)
+
+    # findings that depend on this machine, not on the project: each developer fixes their own
+    def m_ok(msg):
+        rep.add("ok", msg, section=MACHINE)
+
+    def m_bad(msg, hint=""):
+        rep.add("bad", msg, hint, section=MACHINE)
+
+    def m_warn(msg, hint=""):
+        rep.add("warn", msg, hint, section=MACHINE)
+
+    def branch_exists(root: Path, branch: str) -> bool:
+        for ref in (branch, f"origin/{branch}"):
+            if subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", ref], capture_output=True).returncode == 0:
+                return True
+        return False
+
+    multi = is_multi(cfg)
+    roots = repo_roots(cfg, project)
+    p = cfg["project"]
+    rb = p.get("release_branch")
+
+    # repositories
+    seen = set()
+    for key, root in roots.items():
+        if root in seen:
+            continue
+        seen.add(root)
+        label = f"{key} repo ({root.name})" if multi else "project"
+        if multi:
+            rep.section(f"{key.capitalize()} repo", f"{root}")
+        if not root.is_dir():
+            bad(f"{label} not found at {root}", f"clone it there, or fix repos.{key}.path in agentkit.toml")
+            continue
+        if (root / ".git").exists():
+            ok("git repository")
+            paths, untracked, modified = setup_git_state(cfg, root, coordination=(key == "coordination"))
+            if untracked:
+                bad("agent-kit setup isn't committed: " + ", ".join(untracked),
+                    commit_hint(paths, rb) + " — agents never commit it; other branches and developers don't have it")
+            elif modified:
+                warn("agent-kit setup has uncommitted changes: " + ", ".join(modified), commit_hint(paths, rb, "update"))
+            elif paths:
+                ok("agent-kit setup committed")
+            if rb:
+                if branch_exists(root, rb):
+                    ok(f"release branch '{rb}' exists")
+                else:
+                    bad(f"release branch '{rb}' not found", f"git -C {root} branch {rb}  (or fix project.release_branch)")
+        else:
+            bad("not a git repository", f"git -C {root} init")
+
+    if multi:
+        rep.section("Coordination", "specs, rules, workflow")
+    sdd = cfg["sdd"]
+    home = roots["coordination"]
+    if (home / sdd["detect"]).is_dir():
+        ok(f"{sdd['name']} initialised ({sdd['detect']}/)")
+    else:
+        bad(f"{sdd['name']} not initialised (no {sdd['detect']}/)", f"agentkit setup   (or yourself: {sdd['init_cmd']}; install: {sdd['install']})")
+    other = [f.stem for f in (KIT_ROOT / "frameworks").glob("*.toml") if f.stem != sdd["id"]]
+    for o in other:
+        od = tomllib.loads((KIT_ROOT / "frameworks" / f"{o}.toml").read_text(encoding="utf-8"))
+        if (home / od["detect"]).is_dir():
+            warn(f"{od['name']} folder ({od['detect']}/) also exists, but the agents use {sdd['name']} (project.spec_framework)")
+    from agentkit_setup import compare_versions
+    status, vmsg = compare_versions(home, sdd["id"])
+    if status == "missing":
+        m_warn(f"`{sdd['cli']}` CLI {vmsg} — agents need it for {sdd['name']} commands; run `agentkit setup` "
+               f"(or: {sdd['install']})")
+    else:
+        (m_warn if status == "warn" else m_ok)(f"`{sdd['cli']}` {vmsg}")
+    if sdd["id"] == "openspec" and shutil.which("node"):
+        r = subprocess.run(["node", "--version"], capture_output=True, text=True)
+        m = re.match(r"v(\d+)\.(\d+)", r.stdout.strip())
+        if m and (int(m.group(1)), int(m.group(2))) < (20, 19):
+            m_bad(f"Node.js {r.stdout.strip()} is too old for OpenSpec", "OpenSpec needs Node.js 20.19 or newer")
+    check_numbering(cfg, home, ok, bad, warn)
+    mm = spec_skill_mismatch(cfg)
+    if mm:
+        bad(f"the Product Owner's skill '{mm[0]}' is for the other framework — the project uses {sdd['name']}",
+            f"run `agentkit sync` (it switches it to '{mm[1]}'), or change roles.product_owner.skills")
+    from agentkit_rules import status as rules_status, write_hint
+    state, detail = rules_status(home, cfg)
+    if state == "ready":
+        ok(f"{sdd['principles_title']} written ({p.get('constitution')})")
+    else:
+        bad(f"{sdd['principles_title']} not ready: {detail}",
+            ("read it, answer the open questions, delete the DRAFT line, commit" if state == "draft" else write_hint(cfg))
+            + "; the Orchestrator won't start features until then")
+
+    # role folders, each inside its own repo
+    for role in ("backend", "frontend"):
+        if not enabled(cfg, role):
+            continue
+        root = roots[role_repo(cfg, role)]
+        path = cfg["roles"][role].get("path")
+        if path and (root / path).exists():
+            ok(f"{role} code in {path}/" + (f" ({root.name})" if multi else ""))
+        elif root.is_dir():
+            from agentkit_init import source_dir
+            guess = source_dir(root, cfg["roles"][role].get("stack", ""), role)
+            hint = (f'set roles.{role}.path = "{guess}" in agentkit.toml (detected: {guess}/), then `agentkit sync`'
+                    if guess and guess != path and (root / guess).exists()
+                    else f"fix roles.{role}.path, or set roles.{role}.enabled = false")
+            bad(f"{role} folder '{path}/' not found" + (f" in {root.name}" if multi else ""), hint)
+    if enabled(cfg, "qa"):
+        root = roots[role_repo(cfg, "qa")]
+        tp = cfg["roles"]["qa"].get("tests_path")
+        if tp and (root / tp).exists():
+            ok(f"QA tests in {tp}/" + (f" ({root.name})" if multi else ""))
+        else:
+            warn(f"qa tests path '{tp}' does not exist yet (QA will create it)")
+
+    # contract (multi-repo)
+    if multi:
+        c = cfg.get("contract", {})
+        be = roots["backend"]
+        if c.get("file") and (be / c["file"]).exists():
+            ok(f"API contract found ({c['file']} in {be.name})")
+        elif be.is_dir():
+            warn(f"API contract {c.get('file')} not found in {be.name} yet — Backend creates it during the plan phase")
+        if c.get("frontend_start") not in ("after-deploy", "mock-first"):
+            bad(f"contract.frontend_start is '{c.get('frontend_start')}'", 'use "after-deploy" or "mock-first"')
+        if not c.get("preview_url"):
+            warn("contract.preview_url is empty — the api-ready gate needs a deployed backend URL per feature")
+        if not c.get("test_command"):
+            warn("contract.test_command is empty — the api-ready gate will rely on /version + CI only")
+
+    # commands, each checked in the repo it runs in; only for agents that exist
+    if multi:
+        rep.section("Commands")
+    cmd_repo = {"test": "backend", "lint": "backend", "static_analysis": "backend",
+                "frontend_test": "frontend", "frontend_lint": "frontend", "build": "frontend",
+                "e2e": role_repo(cfg, "qa") if enabled(cfg, "qa") else "frontend"}
+    cmd_role = {"test": "backend", "lint": "backend", "static_analysis": "backend",
+                "frontend_test": "frontend", "frontend_lint": "frontend", "build": "frontend", "e2e": "qa"}
+    cmd_why = {"test": "agents can't prove backend tasks are done", "frontend_test": "agents can't prove frontend tasks are done",
+               "lint": "style problems reach review", "frontend_lint": "style problems reach review",
+               "static_analysis": "type errors reach review", "build": "a broken build is only found in CI"}
+    for name, command in cfg["commands"].items():
+        role = cmd_role.get(name)
+        if role and role != "qa" and not enabled(cfg, role):
+            continue                                   # e.g. backend commands in a frontend-only project
+        if not command:
+            if name == "e2e":
+                info("no e2e command (optional)", "set commands.e2e, e.g. \"npx playwright test\"")
+            else:
+                warn(f"no {name.replace('_', ' ')} command — {cmd_why.get(name, 'not checked')}",
+                     f"set commands.{name} in agentkit.toml")
+            continue
+        root = roots.get(cmd_repo.get(name, "coordination"), project) if multi else project
+        exe = command.split()[0]
+        found = shutil.which(exe) or (root / exe).exists()
+        where = f" (in {root.name})" if multi else ""
+        if found:
+            m_ok(f"{name.replace('_', ' ')}: {command}{where}")
+        else:
+            fix = ("composer install" if exe.startswith("vendor/") else
+                   "npm install" if exe.startswith("node_modules/") else f"install {exe}, or fix commands.{name}")
+            m_bad(f"{name.replace('_', ' ')}: '{exe}' not found{where}", fix + (f" in {root.name}" if multi and " in " not in fix else ""))
+
+    check_models(cfg, m_ok, m_bad, m_warn, header=False)
+    if cfg["targets"].get("openclaw"):
+        if (roots["coordination"] / OUT_DIR / "openclaw" / "agents.json5").exists():
+            m_ok("OpenClaw files generated (.agentkit/openclaw/)")
+        else:
+            m_warn("OpenClaw files not generated on this machine — run `agentkit sync` (they are git-ignored: absolute paths)")
+    check_skills(cfg, roots, project, ok, bad, warn)
+
+    if cfg.get("jira", {}).get("enabled"):
+        rep.section("Jira")
+        check_jira(cfg, ok, bad, warn, m_warn)   # bad() already counts problems
+
+    rep.section("Coordination" if multi else "Project")
+    lock = roots["coordination"] / OUT_DIR / LOCK_NAME
+    if lock.exists():
+        lv = json.loads(lock.read_text(encoding="utf-8")).get("kit_version")
+        (ok if lv == KIT_VERSION else warn)(f"last sync with kit v{lv}" + ("" if lv == KIT_VERSION else f" — run `agentkit sync` (kit is v{KIT_VERSION})"))
+    else:
+        warn("never synced — run `agentkit sync`")
+
+    unknown = set(cfg["roles"]) - set(ROLES)
+    if unknown:
+        warn(f"unknown roles in config ignored: {', '.join(sorted(unknown))}")
+
+    # "This machine" goes last
+    rep.sections.sort(key=lambda s: s[0] == MACHINE)
+    fw = cfg["sdd"]["name"]
+    layout = "multi repo" if multi else "single repo"
+    rep.render(f"agent-kit {KIT_VERSION} · doctor · {p.get('name') or project.resolve().name}",
+               f"{layout} · {fw} · {project.resolve()}")
+    sys.exit(1 if rep.count("bad") else 0)
+
+
+def setup_framework(project: Path, cfg: dict, asker, verbose: bool = False) -> None:
+    from agentkit_setup import offer
+    fw = cfg.get("project", {}).get("spec_framework", "speckit")
+    meta_file = KIT_ROOT / "frameworks" / f"{fw}.toml"
+    if not meta_file.exists():
+        return
+    offer(asker, project, fw, tomllib.loads(meta_file.read_text(encoding="utf-8")), cfg.get("targets", {}), verbose)
+    if (project / CONFIG_NAME).exists():          # a fresh `specify init` writes its default numbering: align it
+        msg = sync_spec_kit_numbering(load_config(project), project, False)
+        if msg:
+            print(f"  ✓ {msg}")
+
+
+def cmd_setup(args) -> None:
+    """Make the spec-driven framework usable here: install + init for a new project; for a project that already
+    has it (cloned from git), install the CLI on this machine only."""
+    from agentkit_init import Asker
+    from agentkit_setup import compare_versions, describe, plan
+    cfg = load_config(args.project)
+    hub = repo_roots(cfg, args.project)["coordination"]
+    sdd = cfg["sdd"]
+    if not sys.stdin.isatty():
+        folder = (hub / sdd["detect"]).is_dir()
+        p = plan(sdd["id"], cfg.get("targets", {}))
+        if folder:
+            p = dict(p, init=None)
+        if folder and not p["install"]:
+            from agentkit_rules import status as rules_status
+            print(f"{sdd['name']}: project set up ({sdd['detect']}/); `{sdd['cli']}` {compare_versions(hub, sdd['id'])[1]}")
+            state, detail = rules_status(hub, cfg)
+            print(f"{sdd['principles_title']}: {state} ({detail})")
+            return
+        what = "the CLI is not installed on this machine" if folder else "not set up"
+        print(f"{sdd['name']}: {what}. Not a terminal, so nothing is run. Commands:")
+        for line in describe(p):
+            print(f"  {line}")
+        for msg in p["problems"]:
+            print(f"  blocked: {msg}")
+        return
+    try:
+        setup_framework(hub, cfg, Asker(True), verbose=True)
+        from agentkit_rules import offer as offer_rules
+        offer_rules(Asker(True), hub, load_config(args.project))
+    except (KeyboardInterrupt, EOFError):
+        print("\ncancelled")
+
+
+def cmd_skills(args) -> None:
+    packs = load_packs(KIT_ROOT)
+    if args.project_view:
+        cfg = load_config(args.project)
+        print(f"skills per agent in {args.project.resolve().name}:")
+        for role in ROLES:
+            if role == "orchestrator" or not enabled(cfg, role):
+                continue
+            metas, problems = role_skills(cfg, role, packs)
+            names = ", ".join(f"{skill_name(role, m['name'])} (v{m['version']})" for m in metas) or "none"
+            print(f"  {ROLES[role][0]:<14} {names}")
+            for msg in problems:
+                print(f"  {'':<14} ! {msg}")
+        return
+    print(f"agent-kit v{KIT_VERSION} — available skills (use in agentkit.toml as \"name@major\")\n")
+    by_role: dict[str, list[dict]] = {}
+    for m in packs.values():
+        for r in m.get("roles", []):
+            by_role.setdefault(r, []).append(m)
+    for r in ("backend", "frontend", "qa", "product_owner", "jira"):
+        print(f"{r}:")
+        for m in sorted(by_role.get(r, []), key=lambda x: x["name"]):
+            deps = f"  (+ {', '.join(m['depends_on'])})" if m.get("depends_on") else ""
+            print(f"  {m['name'] + '@' + str(m['major']):<20} {m['title']}{deps}")
+        print()
+
+
+# ---------------------------------------------------------------- main
+def main() -> None:
+    if hasattr(signal, "SIGPIPE"):          # `agentkit sync | head` ends quietly instead of a BrokenPipeError
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    ap = argparse.ArgumentParser(prog="agentkit", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--project", type=Path, default=Path.cwd(), help="project root (default: current dir)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p_init = sub.add_parser("init", help="create agentkit.toml (asks questions; detects the stack)")
+    p_init.add_argument("--name", help="project name (default: folder name)")
+    p_init.add_argument("--yes", "-y", action="store_true", help="no questions: accept detected defaults")
+    p_init.add_argument("--ask-all", action="store_true", help="also ask about detected values and models")
+    p_init.add_argument("--force", action="store_true", help="overwrite an existing agentkit.toml")
+    p_sync = sub.add_parser("sync", help="generate role cards and runtime files")
+    p_sync.add_argument("--force", action="store_true", help="overwrite generated files edited by hand")
+    p_sync.add_argument("--dry-run", action="store_true")
+    sub.add_parser("doctor", help="check project setup")
+    sub.add_parser("setup", help="install and initialise the spec-driven framework (Spec Kit or OpenSpec), after asking")
+    p_sk = sub.add_parser("skills", help="list available skills (or, with --project-view, the skills per agent here)")
+    p_sk.add_argument("--project-view", action="store_true", help="show the skills each agent of this project gets")
+    sub.add_parser("version")
+    args = ap.parse_args()
+    {"init": cmd_init, "sync": cmd_sync, "doctor": cmd_doctor, "skills": cmd_skills, "setup": cmd_setup,
+     "version": lambda a: print(KIT_VERSION)}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()

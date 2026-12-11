@@ -1,0 +1,10 @@
+name = "node"
+version = "1.0.0"
+title = "Node.js"
+description = "Node.js 20+ backend standards: ESM, async error handling, validated config, input validation, structured logging, graceful shutdown and testing."
+roles = ["backend"]
+depends_on = ["typescript"]
+covers = { framework = "node", min = 20 }
+recommends = [
+  { tool = "eslint", hint = "npm i -D eslint typescript-eslint  (config: .agentkit/tooling/eslint.config.mjs)" },
+]

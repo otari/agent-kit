@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "agent-kit sub-agent result report",
+  "type": "object",
+  "required": [
+    "role",
+    "feature",
+    "status",
+    "summary"
+  ],
+  "properties": {
+    "role": {
+      "enum": [
+        "orchestrator",
+        "product-owner",
+        "backend",
+        "frontend",
+        "qa",
+        "jira"
+      ]
+    },
+    "feature": {
+      "type": "string"
+    },
+    "task_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "status": {
+      "enum": [
+        "done",
+        "blocked",
+        "needs_change"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "files_changed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "commits": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "result"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "result": {
+            "enum": [
+              "pass",
+              "fail",
+              "not_run"
+            ]
+          }
+        }
+      }
+    },
+    "defects": {
+      "type": "array"
+    },
+    "open_questions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "next_step": {
+      "type": "string"
+    },
+    "repo": {
+      "type": "string",
+      "description": "multi-repo: which repo the work was done in"
+    },
+    "contract_version": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "multi-repo: contract version built or tested against"
+    },
+    "deploy": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "backend: what was deployed",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      }
+    },
+    "contract_change_request": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "frontend/qa: what the API is missing",
+      "properties": {
+        "endpoint": {
+          "type": "string"
+        },
+        "change": {
+          "type": "string"
+        },
+        "why": {
+          "type": "string"
+        }
+      }
+    },
+    "jira": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "jira agent: what it created or changed",
+      "properties": {
+        "created": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "updated": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              },
+              "by": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "replies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

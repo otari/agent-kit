@@ -1,0 +1,16 @@
+# Recommended golangci-lint config (v2 format; for v1 drop the "version" line)
+version: "2"
+linters:
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - ineffassign
+    - unused
+    - errorlint
+    - contextcheck
+    - bodyclose
+    - noctx
+    - gosec
+    - revive
+    - misspell

@@ -1,0 +1,11 @@
+# Angular review checklist
+- [ ] Standalone + OnPush; no new NgModule
+- [ ] Signal inputs/outputs/model and `inject()` (where the version supports them)
+- [ ] Derived state in `computed`; `effect` only for external side effects
+- [ ] `@if` / `@for` with `track` / `@switch`; heavy parts in `@defer`
+- [ ] No unmanaged subscriptions (`toSignal`, `async` pipe, `takeUntilDestroyed`)
+- [ ] HTTP in services, functional interceptors, typed responses
+- [ ] Typed reactive forms with accessible error messages
+- [ ] Lazy-loaded routes; functional guards
+- [ ] No `bypassSecurityTrust*` on untrusted input
+- [ ] build, lint, tests clean

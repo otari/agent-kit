@@ -1,0 +1,112 @@
+# Example: Laravel + Vue in one repo, with the Jira agent
+# Edit freely, then run `agentkit sync`. Full reference: <kit>/templates/agentkit.toml
+
+kit_version = "0.7.0"
+
+[project]
+name = "rune-app"
+layout = "single-repo"
+release_branch = "pre-production"
+feature_branch_pattern = "feature/{jira_key}-{id}"
+specs_dir = "specs"
+constitution = ".specify/memory/constitution.md"
+
+# which runtime files `agentkit sync` generates
+[targets]
+claude_code = true
+codex = true
+openclaw = true
+
+# runtime: openclaw | claude-code | codex | any ACP harness id;  model: empty = inherit
+[roles.orchestrator]
+runtime = "openclaw"
+model = ""
+extra_rules = []
+
+[roles.product_owner]
+enabled = true
+runtime = "openclaw"
+model = ""
+extra_rules = []
+skills = ["spec-writing@1"]
+
+[roles.backend]
+enabled = true
+runtime = "claude-code"
+model = ""
+stack = "Laravel (PHP)"
+path = "app"
+extra_rules = []
+skills = ["php@1", "laravel@1"]
+
+[roles.frontend]
+enabled = true
+runtime = "claude-code"
+model = ""
+stack = "Vue"
+path = "resources/js"
+extra_rules = []
+skills = ["typescript@1", "vue@1"]
+
+[roles.qa]
+enabled = true
+runtime = "codex"
+model = ""
+tests_path = "tests"
+extra_rules = []
+skills = ["qa-laravel@1", "qa-vue@1", "qa-playwright@1"]
+
+# runtime for the Jira agent (it needs Jira access there: Atlassian MCP, REST API or acli)
+[roles.jira]
+runtime = "openclaw"
+model = ""
+extra_rules = []
+skills = ["jira-workflow@1"]
+
+# empty = not available in this project
+[commands]
+test = "php artisan test"
+lint = ""
+static_analysis = ""
+frontend_test = ""
+frontend_lint = ""
+build = "npm run build"
+e2e = ""
+
+# gates that need a recorded human approval
+[gates]
+human_approval = ["spec", "plan", "release"]
+max_qa_loops = 3
+
+# Jira agent: the only agent that talks to Jira (setup guide: <kit>/adapters/jira/README.md)
+[jira]
+enabled = true
+site = "https://rune.atlassian.net"
+project = "RUNE"
+access = "atlassian-mcp"
+intake_status = "Ready for agents"
+claimed_status = "In spec"
+needs_info_status = "Needs info"
+allowed_groups = ["product", "tech-leads"]
+intake_issue_types = ["Story", "Epic"]
+poll_minutes = 15
+max_features_in_progress = 3
+
+# feature status per phase; spec_approved, plan_approved and released are set by people only
+[jira.statuses]
+planning = "In planning"
+spec = "Spec review"
+spec_approved = "Spec approved"
+plan = "Plan review"
+plan_approved = "Plan approved"
+implement = "In development"
+qa = "In QA"
+acceptance = "Acceptance"
+release = "Ready for release"
+released = "Released"
+
+[jira.issue_types]
+feature = "Epic"
+story = "Story"
+task = "Task"
+bug = "Bug"

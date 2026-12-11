@@ -1,0 +1,12 @@
+# Recommended Larastan config (composer require --dev larastan/larastan)
+includes:
+    - vendor/larastan/larastan/extension.neon
+
+parameters:
+    level: 8
+    paths:
+        - app
+        - config
+        - database
+        - routes
+    checkModelProperties: true

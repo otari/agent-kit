@@ -1,0 +1,10 @@
+name = "angular"
+version = "1.0.0"
+title = "Angular"
+description = "Angular 17+ standards: standalone components, signals and signal inputs, built-in control flow, inject(), OnPush, typed reactive forms, HttpClient, RxJS hygiene, deferrable views."
+roles = ["frontend"]
+depends_on = ["typescript"]
+covers = { framework = "angular", min = 17 }
+recommends = [
+  { tool = "eslint", hint = "ng add @angular-eslint/schematics" },
+]

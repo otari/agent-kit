@@ -1,0 +1,7 @@
+name = "qa-vue"
+version = "1.0.0"
+title = "QA for Vue / Nuxt"
+description = "Testing Vue and Nuxt UIs against acceptance criteria: Vitest with Vue Test Utils / Testing Library, @nuxt/test-utils, MSW, SSR and hydration checks."
+roles = ["qa"]
+depends_on = []
+covers = { framework = "vue", min = 3 }

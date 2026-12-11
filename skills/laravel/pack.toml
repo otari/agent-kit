@@ -1,0 +1,12 @@
+name = "laravel"
+version = "1.0.0"
+title = "Laravel"
+description = "Laravel 11+ conventions: thin controllers, Form Requests, API Resources, policies, Eloquent without N+1, queues, configuration and testing."
+roles = ["backend"]
+depends_on = ["php"]
+covers = { framework = "laravel", min = 11 }
+recommends = [
+  { tool = "phpstan", hint = "composer require --dev larastan/larastan  (config: .agentkit/tooling/phpstan.neon)" },
+  { tool = "pint", hint = "composer require --dev laravel/pint  (config: .agentkit/tooling/pint.json)" },
+]
+tooling = ["tooling/phpstan.neon", "tooling/pint.json"]

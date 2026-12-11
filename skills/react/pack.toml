@@ -1,0 +1,10 @@
+name = "react"
+version = "1.0.0"
+title = "React"
+description = "React 18/19 standards: components and hooks rules, state ownership, effects only for synchronisation, server-state handling, forms and accessibility."
+roles = ["frontend"]
+depends_on = ["typescript"]
+covers = { framework = "react", min = 18 }
+recommends = [
+  { tool = "eslint", hint = "npm i -D eslint-plugin-react-hooks eslint-plugin-jsx-a11y" },
+]

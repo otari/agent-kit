@@ -1,0 +1,11 @@
+name = "nuxt"
+version = "1.0.0"
+title = "Nuxt"
+description = "Nuxt 3/4 standards: SSR and hydration safety, useFetch/useAsyncData, rendering modes with routeRules, SEO, Nitro server routes, runtimeConfig, modules."
+roles = ["frontend"]
+depends_on = ["typescript", "vue"]
+covers = { framework = "nuxt", min = 3 }
+recommends = [
+  { tool = "eslint", hint = "npm i -D @nuxt/eslint (module) " },
+  { tool = "nuxi", hint = "npx nuxi typecheck" },
+]

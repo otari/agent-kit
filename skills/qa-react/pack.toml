@@ -1,0 +1,7 @@
+name = "qa-react"
+version = "1.0.0"
+title = "QA for React / Next.js"
+description = "Testing React and Next.js UIs against acceptance criteria: Testing Library queries by role, user-event, MSW for API mocking, accessibility checks."
+roles = ["qa"]
+depends_on = []
+covers = { framework = "react", min = 18 }

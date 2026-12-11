@@ -1,0 +1,12 @@
+name = "typescript"
+version = "1.0.0"
+title = "TypeScript"
+description = "TypeScript 5+ and modern JavaScript standards: strict typing, validation at boundaries, async correctness, modules, plus web basics (accessibility, performance, browser security)."
+roles = ["frontend", "backend"]
+depends_on = []
+covers = { framework = "typescript", min = 5 }
+recommends = [
+  { tool = "eslint", hint = "npm i -D eslint typescript-eslint  (config: .agentkit/tooling/eslint.config.mjs)" },
+  { tool = "tsc", hint = "npm i -D typescript; run tsc --noEmit (strict options: .agentkit/tooling/tsconfig.strict.json)" },
+]
+tooling = ["tooling/eslint.config.mjs", "tooling/tsconfig.strict.json"]

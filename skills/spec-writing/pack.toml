@@ -1,0 +1,6 @@
+name = "spec-writing"
+version = "1.0.0"
+title = "Spec writing (Spec Kit)"
+description = "Writing Spec Kit specifications: user stories, testable Given/When/Then acceptance criteria, scope, non-functional requirements, clarification and acceptance."
+roles = ["product_owner"]
+depends_on = []

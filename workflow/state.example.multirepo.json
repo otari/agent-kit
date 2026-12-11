@@ -1,0 +1,127 @@
+{
+  "feature": "004-booking-refunds",
+  "title": "Refund requests for cancelled bookings",
+  "branch": "feature/004-booking-refunds",
+  "phase": "intake",
+  "gates": {
+    "spec": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    },
+    "plan": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    },
+    "tasks": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    },
+    "implement": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    },
+    "qa": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    },
+    "acceptance": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    },
+    "release": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    }
+  },
+  "tasks": [
+    {
+      "id": "T001",
+      "owner": "backend",
+      "repo": "backend",
+      "status": "done",
+      "acceptance_criteria": [
+        "AC-1"
+      ],
+      "commits": [
+        "a1b2c3d"
+      ]
+    },
+    {
+      "id": "T005",
+      "owner": "frontend",
+      "repo": "frontend",
+      "status": "todo",
+      "acceptance_criteria": [
+        "AC-1",
+        "AC-2"
+      ],
+      "commits": []
+    }
+  ],
+  "defects": [
+    {
+      "id": "D-1",
+      "criterion": "AC-1",
+      "owner": "backend",
+      "status": "open",
+      "summary": ""
+    }
+  ],
+  "loop_count": 0,
+  "history": [
+    {
+      "at": "2026-01-01T00:00:00Z",
+      "by": "orchestrator",
+      "event": "feature created"
+    }
+  ],
+  "repos": {
+    "coordination": {
+      "name": "rune-specs",
+      "branch": "feature/004-booking-refunds",
+      "pr": null
+    },
+    "backend": {
+      "name": "rune-backend",
+      "branch": "feature/004-booking-refunds",
+      "pr": null
+    },
+    "frontend": {
+      "name": "rune-frontend",
+      "branch": "feature/004-booking-refunds",
+      "pr": null
+    }
+  },
+  "dependencies": {
+    "api-contract": {
+      "version": "1.4.0",
+      "approved_at": "2026-01-02T10:00:00Z"
+    },
+    "api-ready": {
+      "passed": false,
+      "contract_version": null,
+      "backend_commit": null,
+      "environment": null,
+      "evidence": [],
+      "at": null
+    }
+  },
+  "jira": {
+    "feature": "RUNE-120",
+    "stories": {
+      "US-1": "RUNE-121"
+    },
+    "tasks": {
+      "T001": "RUNE-124"
+    },
+    "bugs": {},
+    "fix_version": null
+  }
+}

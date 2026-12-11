@@ -1,0 +1,95 @@
+# Example: multi-repo project — coordination repo (specs) + backend repo + frontend repo
+# Edit freely, then run `agentkit sync`. Full reference: <kit>/templates/agentkit.toml
+
+kit_version = "0.7.0"
+
+[project]
+name = "rune"
+layout = "multi-repo"
+release_branch = "pre-production"
+feature_branch_pattern = "feature/{id}"
+specs_dir = "specs"
+constitution = ".specify/memory/constitution.md"
+
+# multi-repo: where specs/state live (path is relative to this folder)
+[repos.coordination]
+name = "rune-specs"
+path = "."
+url = ""
+
+[repos.backend]
+name = "rune-backend"
+path = "../rune-backend"
+url = ""
+
+[repos.frontend]
+name = "rune-frontend"
+path = "../rune-frontend"
+url = ""
+
+# multi-repo: API contract between backend and frontend; drives the api-ready gate
+[contract]
+file = "docs/openapi.yaml"
+version_tag = "api-contract@{version}"
+preview_url = "https://api.pr-{id}.preview.rune.ge"
+version_endpoint = "/version"
+test_command = "schemathesis run {contract} --url {base_url}"
+frontend_start = "after-deploy"
+mock_command = "npx @stoplight/prism-cli mock {contract}"
+
+# which runtime files `agentkit sync` generates
+[targets]
+claude_code = true
+codex = true
+openclaw = true
+
+# runtime: openclaw | claude-code | codex | any ACP harness id;  model: empty = inherit
+[roles.orchestrator]
+runtime = "openclaw"
+model = ""
+extra_rules = []
+
+[roles.product_owner]
+enabled = true
+runtime = "openclaw"
+model = ""
+extra_rules = []
+
+[roles.backend]
+enabled = true
+runtime = "claude-code"
+model = ""
+stack = "Laravel (PHP)"
+path = "app"
+extra_rules = []
+
+[roles.frontend]
+enabled = true
+runtime = "claude-code"
+model = ""
+stack = "Vue / TypeScript"
+path = "src"
+extra_rules = []
+
+[roles.qa]
+enabled = true
+runtime = "codex"
+model = ""
+repo = "frontend"
+tests_path = "tests/e2e"
+extra_rules = []
+
+# empty = not available in this project
+[commands]
+test = "php artisan test"
+lint = "vendor/bin/pint --test"
+static_analysis = "vendor/bin/phpstan analyse"
+frontend_test = "npm run test"
+frontend_lint = "npm run lint"
+build = "npm run build"
+e2e = "npx playwright test"
+
+# gates that need a recorded human approval
+[gates]
+human_approval = ["spec", "plan", "release"]
+max_qa_loops = 3

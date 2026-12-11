@@ -1,0 +1,12 @@
+name = "go"
+version = "1.0.0"
+title = "Go"
+description = "Go 1.22+ service standards: errors, context, interfaces, concurrency, HTTP services, configuration, logging and testing."
+roles = ["backend"]
+depends_on = []
+covers = { framework = "go", min = 1.22 }
+recommends = [
+  { tool = "golangci-lint", hint = "install golangci-lint  (config: .agentkit/tooling/.golangci.yml)" },
+  { tool = "govulncheck", hint = "go install golang.org/x/vuln/cmd/govulncheck@latest" },
+]
+tooling = ["tooling/.golangci.yml"]

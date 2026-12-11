@@ -1,0 +1,11 @@
+name = "php"
+version = "1.0.0"
+title = "PHP"
+description = "Modern PHP (8.2+) language standards: strict types, typed code, PSR/PER style, Composer, errors and security basics."
+roles = ["backend"]
+depends_on = []
+covers = { framework = "php", min = 8 }
+recommends = [
+  { tool = "phpstan", hint = "composer require --dev phpstan/phpstan (or larastan/larastan for Laravel)" },
+  { tool = "pint", hint = "composer require --dev laravel/pint, or php-cs-fixer with the PER-CS rule set" },
+]

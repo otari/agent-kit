@@ -1,0 +1,11 @@
+name = "vue"
+version = "1.0.0"
+title = "Vue"
+description = "Vue 3 standards: Composition API with script setup, typed props/emits, reactivity rules, composables, Pinia, and the official style guide."
+roles = ["frontend"]
+depends_on = ["typescript"]
+covers = { framework = "vue", min = 3 }
+recommends = [
+  { tool = "eslint", hint = "npm i -D eslint-plugin-vue  (flat config: pluginVue.configs['flat/recommended'])" },
+  { tool = "vue-tsc", hint = "npm i -D vue-tsc; run vue-tsc --noEmit" },
+]

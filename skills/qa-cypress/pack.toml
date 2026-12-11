@@ -1,0 +1,7 @@
+name = "qa-cypress"
+version = "1.0.0"
+title = "End-to-end tests with Cypress"
+description = "Cypress end-to-end standards: user-facing selectors, no fixed waits, cy.intercept for network control, cy.session for auth, independent tests."
+roles = ["qa"]
+depends_on = []
+covers = { framework = "cypress", min = 12 }

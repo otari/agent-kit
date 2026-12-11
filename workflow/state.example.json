@@ -1,0 +1,82 @@
+{
+  "feature": "001-example-feature",
+  "title": "Example feature",
+  "branch": "feature/001-example-feature",
+  "phase": "intake",
+  "gates": {
+    "spec": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    },
+    "plan": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    },
+    "tasks": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    },
+    "implement": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    },
+    "qa": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    },
+    "acceptance": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    },
+    "release": {
+      "passed": false,
+      "approved_by": null,
+      "at": null
+    }
+  },
+  "tasks": [
+    {
+      "id": "T001",
+      "owner": "backend",
+      "status": "todo",
+      "acceptance_criteria": [
+        "AC-1"
+      ],
+      "commits": []
+    }
+  ],
+  "defects": [
+    {
+      "id": "D-1",
+      "criterion": "AC-1",
+      "owner": "backend",
+      "status": "open",
+      "summary": ""
+    }
+  ],
+  "loop_count": 0,
+  "history": [
+    {
+      "at": "2026-01-01T00:00:00Z",
+      "by": "orchestrator",
+      "event": "feature created"
+    }
+  ],
+  "jira": {
+    "feature": "RUNE-120",
+    "stories": {
+      "US-1": "RUNE-121"
+    },
+    "tasks": {
+      "T001": "RUNE-124"
+    },
+    "bugs": {},
+    "fix_version": null
+  }
+}

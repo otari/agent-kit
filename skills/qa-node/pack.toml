@@ -1,0 +1,7 @@
+name = "qa-node"
+version = "1.0.0"
+title = "QA for Node.js services"
+description = "Testing Node.js APIs against acceptance criteria with Vitest/Jest/node:test and supertest, including validation, auth and failure paths."
+roles = ["qa"]
+depends_on = []
+covers = { framework = "node", min = 20 }

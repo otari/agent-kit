@@ -1,0 +1,7 @@
+name = "qa-playwright"
+version = "1.0.0"
+title = "End-to-end tests with Playwright"
+description = "Playwright end-to-end standards: role-based locators, web-first assertions, fixtures and storage state for auth, network control, traces, accessibility scans."
+roles = ["qa"]
+depends_on = []
+covers = { framework = "playwright", min = 1 }

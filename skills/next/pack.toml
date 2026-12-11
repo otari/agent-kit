@@ -1,0 +1,10 @@
+name = "next"
+version = "1.0.0"
+title = "Next.js"
+description = "Next.js 14/15 App Router standards: Server vs Client Components, data fetching and caching, Server Actions with validation and auth, metadata/SEO, route handlers."
+roles = ["frontend"]
+depends_on = ["typescript", "react"]
+covers = { framework = "next", min = 14 }
+recommends = [
+  { tool = "eslint", hint = "eslint-config-next (next lint or flat config)" },
+]

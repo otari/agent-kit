@@ -1,0 +1,60 @@
+# Example: Go API service without a frontend
+kit_version = "0.7.0"
+
+[project]
+name = "payments-api"
+release_branch = "pre-production"
+feature_branch_pattern = "feature/{id}"
+specs_dir = "specs"
+constitution = ".specify/memory/constitution.md"
+
+[targets]
+claude_code = true
+codex = true
+openclaw = true
+
+[roles.orchestrator]
+runtime = "openclaw"
+model = ""
+extra_rules = []
+
+[roles.product_owner]
+enabled = true
+runtime = "openclaw"
+model = ""
+extra_rules = []
+
+[roles.backend]
+enabled = true
+runtime = "claude-code"
+model = ""
+stack = "Go 1.23, chi router, PostgreSQL (sqlc)"
+path = "internal"
+extra_rules = [
+  "Return errors with context using fmt.Errorf(\"...: %w\", err); never panic in handlers.",
+]
+skills = ["go@1"]
+
+[roles.frontend]
+enabled = false
+
+[roles.qa]
+enabled = true
+runtime = "codex"
+model = ""
+tests_path = "test/integration"
+extra_rules = []
+skills = ["qa-go@1"]
+
+[commands]
+test = "go test ./..."
+lint = "golangci-lint run"
+static_analysis = "go vet ./..."
+frontend_test = ""
+frontend_lint = ""
+build = "go build ./..."
+e2e = ""
+
+[gates]
+human_approval = ["spec", "plan", "release"]
+max_qa_loops = 3

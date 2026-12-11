@@ -1,0 +1,7 @@
+name = "qa-svelte"
+version = "1.0.0"
+title = "QA for Svelte / SvelteKit"
+description = "Testing Svelte and SvelteKit apps against acceptance criteria: Vitest + Testing Library for components, load/action unit tests, progressive-enhancement checks."
+roles = ["qa"]
+depends_on = []
+covers = { framework = "svelte", min = 5 }

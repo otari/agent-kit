@@ -1,0 +1,6 @@
+name = "openspec-writing"
+version = "1.0.0"
+title = "OpenSpec writing"
+description = "Writing OpenSpec changes: proposal.md, delta specs with SHALL requirements and WHEN/THEN scenarios (ADDED/MODIFIED/REMOVED/RENAMED), validation and archiving."
+roles = ["product_owner"]
+depends_on = []

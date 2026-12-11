@@ -1,0 +1,7 @@
+name = "qa-laravel"
+version = "1.0.0"
+title = "QA for Laravel"
+description = "Testing Laravel APIs against acceptance criteria: Pest/PHPUnit feature tests, factories, fakes, authorisation and validation paths, database assertions."
+roles = ["qa"]
+depends_on = []
+covers = { framework = "laravel", min = 11 }

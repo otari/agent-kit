@@ -1,0 +1,284 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "agent-kit feature state",
+  "type": "object",
+  "required": [
+    "feature",
+    "branch",
+    "phase",
+    "gates",
+    "tasks",
+    "defects",
+    "loop_count"
+  ],
+  "properties": {
+    "feature": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "branch": {
+      "type": "string"
+    },
+    "phase": {
+      "enum": [
+        "intake",
+        "spec",
+        "plan",
+        "tasks",
+        "implement",
+        "qa",
+        "acceptance",
+        "release",
+        "done",
+        "blocked"
+      ]
+    },
+    "gates": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "passed"
+        ],
+        "properties": {
+          "passed": {
+            "type": "boolean"
+          },
+          "approved_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "description": "phase gates; multi-repo projects also use dependencies.api-ready"
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "owner",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "enum": [
+              "product-owner",
+              "backend",
+              "frontend",
+              "qa"
+            ]
+          },
+          "status": {
+            "enum": [
+              "todo",
+              "in_progress",
+              "done",
+              "blocked"
+            ]
+          },
+          "acceptance_criteria": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "commits": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "repo": {
+            "enum": [
+              "coordination",
+              "backend",
+              "frontend"
+            ]
+          }
+        }
+      }
+    },
+    "defects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "owner",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "criterion": {
+            "type": "string"
+          },
+          "owner": {
+            "enum": [
+              "backend",
+              "frontend"
+            ]
+          },
+          "status": {
+            "enum": [
+              "open",
+              "fixed",
+              "verified",
+              "wontfix"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "loop_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "history": {
+      "type": "array"
+    },
+    "repos": {
+      "type": "object",
+      "description": "multi-repo only: repo role -> {name, branch, pr}",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "pr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "dependencies": {
+      "type": "object",
+      "description": "multi-repo only: cross-repo gates",
+      "properties": {
+        "api-contract": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "approved_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "api-ready": {
+          "type": "object",
+          "required": [
+            "passed"
+          ],
+          "properties": {
+            "passed": {
+              "type": "boolean"
+            },
+            "contract_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "backend_commit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "environment": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "jira": {
+      "type": "object",
+      "description": "jira only: keys of the Jira items for this feature",
+      "properties": {
+        "feature": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stories": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "story/AC id -> key"
+        },
+        "tasks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "task id -> key"
+        },
+        "bugs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "defect id -> key"
+        },
+        "fix_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,7 @@
+name = "qa-go"
+version = "1.0.0"
+title = "QA for Go services"
+description = "Testing Go services against acceptance criteria: table-driven HTTP tests with httptest, integration tests, race detector, contract checks."
+roles = ["qa"]
+depends_on = []
+covers = { framework = "go", min = 1.22 }

@@ -1,0 +1,7 @@
+name = "qa-angular"
+version = "1.0.0"
+title = "QA for Angular"
+description = "Testing Angular apps against acceptance criteria: TestBed component tests, component harnesses, HttpTestingController, signal inputs, accessibility."
+roles = ["qa"]
+depends_on = []
+covers = { framework = "angular", min = 17 }

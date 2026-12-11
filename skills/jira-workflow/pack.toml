@@ -1,0 +1,6 @@
+name = "jira-workflow"
+version = "1.0.0"
+title = "Jira workflow"
+description = "Working with Jira for the agent team: JQL, issue creation and linking, idempotent updates via labels and stored keys, transitions, comments in ADF, change history."
+roles = ["jira"]
+depends_on = []

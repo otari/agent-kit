@@ -1,0 +1,149 @@
+# agent-kit project configuration — full reference with every option.
+# `agentkit init` writes a project's config for you; this file documents all keys.
+
+kit_version = "0.7.7"
+
+[project]
+name = "my-project"
+release_branch = "pre-production"          # always-releasable branch; agents never push here
+feature_branch_pattern = "feature/{id}"    # {id} = feature dir name, e.g. 001-booking-refunds
+feature_numbering = "timestamp"           # Spec Kit only: timestamp (20261209-143022-name) | jira-key (RUNE-412-name, needs Jira)
+                                          #   | sequential (004-name: Spec Kit's default, clashes when two people start at once)
+spec_framework = "speckit"                 # "speckit" (GitHub Spec Kit) or "openspec" (OpenSpec)
+specs_dir = "specs"                        # speckit: "specs" · openspec: "openspec/changes"
+constitution = ".specify/memory/constitution.md"   # openspec: "openspec/config.yaml"
+layout = "single-repo"                     # or "multi-repo": backend and frontend in separate repositories
+
+# ---- multi-repo only (remove for single-repo) ---------------------------------
+# Paths are relative to the repo that holds this file (the coordination repo).
+# [repos.coordination]
+# name = "rune-specs"
+# path = "."
+# url = ""
+#
+# [repos.backend]
+# name = "rune-backend"
+# path = "../rune-backend"
+# url = "git@github.com:org/rune-backend.git"
+#
+# [repos.frontend]
+# name = "rune-frontend"
+# path = "../rune-frontend"
+# url = "git@github.com:org/rune-frontend.git"
+#
+# [contract]
+# file = "docs/openapi.yaml"                      # in the backend repo
+# version_tag = "api-contract@{version}"
+# preview_url = "https://api.pr-{id}.preview.example.com"   # {id} = feature id
+# version_endpoint = "/version"                   # reports deployed commit + contract version
+# test_command = "schemathesis run {contract} --url {base_url}"   # run against the deployed API
+# frontend_start = "after-deploy"                 # or "mock-first"
+# mock_command = "npx @stoplight/prism-cli mock {contract}"
+#
+# and in [roles.qa]: repo = "frontend"            # which repo holds the QA tests
+# --------------------------------------------------------------------------------
+
+# Which runtime files `agentkit sync` generates
+[targets]
+claude_code = true    # .claude/agents/*.md + /orchestrate command
+codex = true          # managed block in AGENTS.md (read by Codex, Cursor, Gemini CLI, …)
+openclaw = true       # .agentkit/openclaw/ (agents snippet + per-agent workspaces; host-specific, git-ignored)
+
+# runtime: which agent executes this role — "openclaw" | "claude-code" | "codex" | any ACP harness id
+# model:   empty = the runtime's own default. claude-code: opus | sonnet | haiku | inherit | claude-* id.
+#          openclaw: a provider/model allowed in your OpenClaw config (agents.defaults.models). codex: a Codex model id.
+[roles.orchestrator]
+runtime = "openclaw"
+model = ""
+extra_rules = []
+
+[roles.product_owner]
+enabled = true
+runtime = "openclaw"
+model = ""
+extra_rules = []
+
+# skills: stack standards per agent, "name@major" (list: `agentkit skills`).
+# Leave the key out to get the defaults for the role's stack; `skills = []` gives the agent none.
+# framework_version: major version of the main framework (detected); doctor warns if a skill doesn't cover it.
+[roles.backend]
+enabled = true
+runtime = "claude-code"
+model = ""
+stack = "Laravel (PHP)"
+path = "app"
+framework_version = "12"
+skills = ["php@1", "laravel@1"]
+extra_rules = []
+
+[roles.frontend]
+enabled = true
+runtime = "claude-code"
+model = ""
+stack = "Vue / TypeScript"
+path = "resources/js"
+framework_version = "3"
+skills = ["typescript@1", "vue@1"]
+extra_rules = []
+
+[roles.qa]
+enabled = true
+runtime = "codex"        # a different agent/model than the developers is recommended
+model = ""
+tests_path = "tests"
+skills = ["qa-laravel@1", "qa-vue@1", "qa-playwright@1"]
+extra_rules = []
+
+# Leave a command empty if the project does not have it.
+[commands]
+test = "php artisan test"
+lint = "vendor/bin/pint --test"
+static_analysis = "vendor/bin/phpstan analyse"
+frontend_test = "npm test"
+frontend_lint = "npm run lint"
+build = "npm run build"
+e2e = ""
+
+[gates]
+human_approval = ["spec", "plan", "release"]
+max_qa_loops = 3
+
+# ---- Jira agent (optional; setup guide: <kit>/adapters/jira/README.md) ----------
+# [jira]
+# enabled = true
+# site = "https://yourcompany.atlassian.net"
+# project = "RUNE"
+# access = "atlassian-mcp"                  # or "rest-api" | "acli"
+# intake_status = "Ready for agents"        # a person sets this to hand an issue to the agents
+# claimed_status = "In spec"
+# needs_info_status = "Needs info"
+# allowed_groups = ["product", "tech-leads"]
+# intake_issue_types = ["Story", "Epic"]
+# poll_minutes = 15                         # safety-net JQL check
+# max_features_in_progress = 3
+#
+# [jira.statuses]                           # spec_approved, plan_approved, released: people only
+# planning = "In planning"
+# spec = "Spec review"
+# spec_approved = "Spec approved"
+# plan = "Plan review"
+# plan_approved = "Plan approved"
+# implement = "In development"
+# qa = "In QA"
+# acceptance = "Acceptance"
+# release = "Ready for release"
+# released = "Released"
+#
+# [jira.issue_types]
+# feature = "Epic"
+# story = "Story"
+# task = "Task"
+# bug = "Bug"
+#
+# [roles.jira]
+# runtime = "openclaw"
+# model = ""
+# extra_rules = []
+#
+# Tip: put the key in branch names so Jira links branches and PRs:
+#   feature_branch_pattern = "feature/{jira_key}-{id}"

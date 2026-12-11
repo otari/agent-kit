@@ -1,0 +1,11 @@
+name = "svelte"
+version = "1.0.0"
+title = "Svelte"
+description = "Svelte 5 standards: runes ($state, $derived, $effect, $props), event attributes, snippets, shared state in .svelte.ts modules."
+roles = ["frontend"]
+depends_on = ["typescript"]
+covers = { framework = "svelte", min = 5 }
+recommends = [
+  { tool = "svelte-check", hint = "npm i -D svelte-check; run svelte-check" },
+  { tool = "eslint", hint = "npm i -D eslint-plugin-svelte" },
+]

@@ -1,0 +1,11 @@
+# Go review checklist
+- [ ] Every error is handled once (returned with `%w` context, or logged) — none ignored silently
+- [ ] Errors checked with `errors.Is/As`, not string comparison
+- [ ] `ctx` is the first parameter for I/O, passed down, never stored in structs; timeouts have `defer cancel()`
+- [ ] No goroutine without an owner/stop condition; errgroup for fallible parallel work
+- [ ] Shared state protected; tests pass with `-race`
+- [ ] Interfaces are small and defined by the consumer
+- [ ] HTTP server has timeouts and graceful shutdown; HTTP clients have timeouts; bodies closed
+- [ ] Input validated at the edge; internal errors not leaked in responses
+- [ ] slog/structured logging, no `fmt.Println`, no secrets in logs
+- [ ] Table-driven tests incl. error cases; `golangci-lint` and `govulncheck` clean
