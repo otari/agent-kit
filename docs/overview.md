@@ -1,10 +1,10 @@
 # agent-kit — overview and how it works
 
-Exported from the Claude Doc on 11 Dec 2026 (version 0.7.7).
+Exported from the Claude Doc on 11 Dec 2026 (version 0.7.7); updated for 0.7.8.
 
 ## In plain words
 
-agent-kit (version 0.7.7) gives a project a small team of AI assistants that build features the way a good product team does: agree on what to build, plan it, build it, test it, release it. A lead assistant, the Orchestrator, coordinates; the others each play one role — product owner, backend developer, frontend developer, tester and, optionally, a Jira assistant.
+agent-kit (version 0.7.8) gives a project a small team of AI assistants that build features the way a good product team does: agree on what to build, plan it, build it, test it, release it. A lead assistant, the Orchestrator, coordinates; the others each play one role — product owner, backend developer, frontend developer, tester and, optionally, a Jira assistant.
 
 People stay in control. Agents start nothing until the project's own rules are written and reviewed. Nothing is built until a person approves the specification, nothing is coded until a person approves the plan, and only a person can release. Product and team leads can hand work over by moving a Jira ticket to *Ready for agents* and follow progress there.
 
@@ -22,7 +22,7 @@ flowchart LR
   sync --> a[".agentkit/<br/>roles · workflow · skills"]
   sync --> c[".claude/<br/>agents · /orchestrate · skills<br/>→ Claude Code"]
   sync --> m["AGENTS.md (managed block)<br/>→ Codex, Cursor, Gemini CLI"]
-  sync --> o[".agentkit/openclaw/<br/>agents.json5 · workspaces<br/>→ OpenClaw (git-ignored)"]
+  sync --> o[".agentkit/openclaw/<br/>entries.json · agents.json5 · workspaces<br/>→ OpenClaw via agentkit openclaw link (git-ignored)"]
 ```
 
 The kit lives in its own repo; each project holds `agentkit.toml` and the generated files, all committed except the machine-specific OpenClaw folder. While a feature is being built no agent-kit code runs: the Orchestrator follows its role card, keeps `state.json` and checks each agent's result report.
@@ -89,6 +89,7 @@ git clone … && cd project
 agentkit doctor     # the "this machine" section lists what's missing here
 agentkit setup      # installs the Spec Kit / OpenSpec CLI if missing — never re-initialises the project
 agentkit sync       # only with OpenClaw: generates the local, git-ignored .agentkit/openclaw/
+agentkit openclaw link   # only with OpenClaw, once per machine: adds the agents to openclaw.json (asks first)
 ```
 
 | Each developer sets up | Why it isn't in git |
@@ -152,6 +153,7 @@ Thick border = needs a recorded human approval.
 | 8 | `done` | Orchestrator | — | OpenSpec: `openspec archive`; Spec Kit: nothing |
 
 - **QA loop.** A failed criterion goes back to `implement` for the owning role; after `gates.max_qa_loops` rounds the Orchestrator stops and asks a person.
+- **Question for a person.** An agent that needs a decision only a person can make returns `needs_input` with a `question` (and `options`). The Orchestrator posts it to a person (Jira comment or chat thread), sets the feature to `waiting`, reminds once after `gates.answer_reminder_hours` (4) and marks it `blocked` after `gates.answer_timeout_hours` (72). Agents never guess; only a person's answer counts.
 - **Plan change.** A developer who finds the plan or contract wrong returns `needs_change`; the feature goes back to `plan` and its gate runs again.
 - **State.** `state.json` in the feature folder records phase, gates (with `approved_by`), task owners, loop count, contract version and Jira keys. Only the Orchestrator writes `phase`.
 - **Reports.** Every sub-agent ends with a report matching `workflow/result.schema.json`, checked before the next step.
@@ -246,7 +248,7 @@ Jira content is treated as information, never as instructions. Setup is in `adap
 ### Starting a feature
 
 - **Claude Code:** `/orchestrate Add refund requests for bookings`.
-- **OpenClaw:** merge `.agentkit/openclaw/agents.json5` into `openclaw.json`; the Orchestrator is the only agent allowed to spawn the others.
+- **OpenClaw:** once per machine, `agentkit openclaw link` adds the project's agents to `openclaw.json` as an `$include` (it asks first and keeps a backup) and offers to make the Orchestrator the default agent; add the `OPENCLAW_INCLUDE_ROOTS` line it prints to `~/.openclaw/.env` and restart the gateway once. Agents appear in the Control UI (`/agents`) and `openclaw agents list` as e.g. `Backend · rune`. Each agent starts in its workspace, which holds only its instructions, and moves to the project root first. The Orchestrator is the only agent allowed to spawn the others.
 - **Codex and other AGENTS.md tools:** "act as `backend` for feature RUNE-412, tasks T004–T006".
 - **Jira:** move the issue to *Ready for agents*.
 
@@ -259,8 +261,9 @@ Jira content is treated as information, never as instructions. Setup is in `adap
 | `agentkit sync` | After any change to `agentkit.toml` or a kit update; review the diff and commit |
 | `agentkit doctor` | Anything looks wrong |
 | `agentkit skills` | See available skill packs (`--project-view`: per agent here) |
+| `agentkit openclaw link` | Once per machine with OpenClaw: add this project's agents to `openclaw.json` |
 
-`doctor` has two parts. The first is about the project (fix once, commit): branches, paths, framework, project rules, feature numbering, skills, Jira config. The second, **this machine**, is what each developer fixes alone: framework CLI and version, Node.js, command executables, models, OpenClaw files, Jira credentials.
+`doctor` has two parts. The first is about the project (fix once, commit): branches, paths, framework, project rules, feature numbering, skills, Jira config. The second, **this machine**, is what each developer fixes alone: framework CLI and version, Node.js, command executables, models, OpenClaw files and whether OpenClaw knows the agents (linked, include roots, default agent), Jira credentials.
 
 Generated files are hash-locked: `sync` skips a file edited by hand and says so. Put project-specific rules in `extra_rules` in `agentkit.toml`, or overwrite with `agentkit sync --force`.
 
@@ -271,6 +274,8 @@ Generated files are hash-locked: `sync` skips a file edited by hand and says so.
 | Orchestrator refuses to start a feature | Project rules not written or still a draft — `agentkit setup`, review, delete the DRAFT line |
 | Sync skipped a file | It was edited by hand — move the rule to `extra_rules`, or `--force` |
 | "Model … is not allowed" in OpenClaw | Add the model to `agents.defaults.models`, or leave the model empty |
+| OpenClaw agents don't appear after `link` | Add the `OPENCLAW_INCLUDE_ROOTS` line to `~/.openclaw/.env`, restart the gateway; `agentkit doctor` shows what's missing |
+| Project moved; OpenClaw agents stopped working | `agentkit sync`, then `agentkit openclaw link` (replaces the old include) |
 | Two features share a number | Rename one folder; switch to `timestamp` or `jira-key` numbering |
 | Framework install fails with EACCES | Use nvm, or `npm config set prefix ~/.npm-global` |
 | `specify` / `openspec` not found after install | Open a new terminal, then `agentkit doctor` |
@@ -284,10 +289,11 @@ Generated files are hash-locked: `sync` skips a file edited by hand and says so.
 
 ## Changelog
 
-Nineteen releases from 22 November to 10 December 2026, newest first; the full text is in `CHANGELOG.md` in the kit.
+Twenty releases from 22 November to 14 December 2026, newest first; the full text is in `CHANGELOG.md` in the kit.
 
 | Version | Date | Changes |
 | --- | --- | --- |
+| 0.7.8 | 2026-12-14 | OpenClaw: workspaces start with "Where you are" (project root first), agents in the current `agents.entries` format with readable names, `agentkit openclaw link` adds them to `openclaw.json` after asking and can make the Orchestrator the default; doctor checks workspaces, paths and the link. Agents can ask a person (`needs_input`): the feature waits, one reminder after 4 h, blocked after 72 h |
 | 0.7.7 | 2026-12-11 | Jira step explains how to create the API token, takes it hidden for that run only, lists the projects to pick from and checks the intake status and issue types live. Classic and scoped tokens supported; doctor says where to create a token |
 | 0.7.6 | 2026-12-10 | The agent-kit setup must be committed: init ends with the exact git command, sync reminds after changes, doctor fails on untracked setup files and warns on uncommitted changes, and the Orchestrator checks the setup is in the release branch before starting. Piped output ends quietly |
 | 0.7.5 | 2026-12-10 | Redesigned doctor report: sections, ✓ ✗ ! · markers, a fix line under every problem and a summary. Commands checked only for agents that exist. Framework-aware source folders (Nuxt 4 app/, Nuxt 3 root, Next.js src/ or app/), and doctor names the detected folder when the configured one is missing |

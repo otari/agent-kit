@@ -26,6 +26,9 @@ Example: {{sdd.criteria_example}}
 ## Loops
 - **QA ↔ Dev:** defects from phase 5 go back to phase 4 for the owning role. Each round increments `loop_count`.
   When `loop_count` exceeds `gates.max_qa_loops`, stop and escalate to a human.
+- **Question for a person:** an agent that needs a decision only a person can make returns `needs_input` with a
+  `question`. The feature waits (`phase: waiting`), gets one reminder after `gates.answer_reminder_hours` and is
+  blocked after `gates.answer_timeout_hours`. Agents never guess the answer.
 - **Plan change request:** a developer who finds the plan or contract wrong returns `needs_change`.
   The Orchestrator moves the {{sdd.feature_word}} back to `plan`, and the `plan` gate must be passed again.
 

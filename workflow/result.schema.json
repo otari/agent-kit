@@ -32,8 +32,21 @@
       "enum": [
         "done",
         "blocked",
-        "needs_change"
+        "needs_change",
+        "needs_input"
       ]
+    },
+    "question": {
+      "type": "string",
+      "minLength": 1,
+      "description": "needs_input: the question only a person can answer"
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "needs_input: the choices, if there are clear ones"
     },
     "summary": {
       "type": "string"
@@ -192,5 +205,24 @@
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "needs_input"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "question"
+        ]
+      }
+    }
+  ]
 }

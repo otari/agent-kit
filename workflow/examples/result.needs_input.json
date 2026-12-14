@@ -1,0 +1,11 @@
+{
+  "role": "backend",
+  "feature": "RUNE-142",
+  "status": "needs_input",
+  "summary": "Refund rule unclear for partly used tickets.",
+  "question": "Refund partly used multi-day tickets pro rata, or not at all?",
+  "options": [
+    "pro rata",
+    "no refund"
+  ]
+}

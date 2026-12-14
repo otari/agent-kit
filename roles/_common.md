@@ -28,7 +28,9 @@ You are part of the **{{project.name}}** agent team, running a spec-driven SDLC
   "role": "<your role id>",
   "feature": "<feature dir name>",
   "task_ids": ["T001"],
-  "status": "done | blocked | needs_change",
+  "status": "done | blocked | needs_change | needs_input",
+  "question": "needs_input only: the one question a person must answer",
+  "options": ["needs_input only, optional: the clear choices"],
   "summary": "one or two sentences",
   "files_changed": ["path/..."],
   "commits": ["<sha> <subject>"],
@@ -37,3 +39,5 @@ You are part of the **{{project.name}}** agent team, running a spec-driven SDLC
   "next_step": "what you think should happen next"
 }
 ```
+
+When only a person can decide something (a business rule, a choice the spec leaves open), return `needs_input` with one clear `question`, and `options` if there are clear choices. Do not guess and do not pick an answer yourself; the Orchestrator asks a person and passes the answer back.

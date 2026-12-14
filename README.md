@@ -22,7 +22,7 @@ agent-kit/
   adapters/
     claude-code/        templates for .claude/agents/*.md and the /orchestrate command
     codex/              template for the managed block in AGENTS.md
-    openclaw/           how the OpenClaw snippet + workspaces are generated
+    openclaw/           OpenClaw: workspaces, entries.json, `agentkit openclaw link`
   templates/agentkit.toml   starting config (Laravel defaults)
   examples/             more configs (Go API without frontend, multi-repo project, Laravel + Vue with Jira, …)
 ```
@@ -137,6 +137,7 @@ git clone … && cd project
 agentkit doctor     # the "this machine" section lists what's missing here
 agentkit setup      # installs the Spec Kit / OpenSpec CLI if missing — never re-initialises the project
 agentkit sync       # only if you use OpenClaw: generates your local, git-ignored .agentkit/openclaw/
+agentkit openclaw link   # only with OpenClaw, once per machine: adds the agents to openclaw.json (asks first)
 ```
 
 Each developer sets up their own: the agentkit CLI, the framework CLI, OpenClaw config and allowed models, and
@@ -244,7 +245,7 @@ Check it with `JIRA_EMAIL=… JIRA_API_TOKEN=… agentkit doctor`.
 | `.claude/agents/{product-owner,backend,frontend,qa,jira}.md` | Claude Code subagents (`jira` only with Jira on; it inherits the session's tools, e.g. Atlassian MCP) | yes |
 | `.claude/commands/orchestrate.md` | `/orchestrate <request>` makes the main session the Orchestrator | yes |
 | `AGENTS.md` (managed block only) | Codex, Cursor, Gemini CLI and other AGENTS.md readers | yes |
-| `.agentkit/openclaw/` | `agents.json5` snippet + per-agent workspaces (absolute paths) | no — git-ignored |
+| `.agentkit/openclaw/` | `entries.json` (included by OpenClaw), `agents.json5` (commented copy) + per-agent workspaces (absolute paths) | no — git-ignored |
 | `.agentkit/agentkit.lock.json` | hashes of generated files | yes |
 
 Your own text in `AGENTS.md` outside the managed block is kept.
@@ -258,6 +259,10 @@ Disabling a role (`enabled = false`) removes its generated files on the next syn
 Progress lives in `specs/<feature>/state.json`; every sub-agent ends with a JSON result report
 (`workflow/result.schema.json`) that the Orchestrator verifies before moving on.
 Gates in `gates.human_approval` need a person; a human always merges into the release branch.
+When only a person can decide something, an agent returns `needs_input` with a `question` (and `options`): the
+Orchestrator asks a person (Jira comment or chat thread), sets the feature to `waiting`, reminds once after
+`gates.answer_reminder_hours` (default 4) and marks it `blocked` after `gates.answer_timeout_hours` (default 72).
+Agents never guess the answer, and only a person's answer counts.
 
 ## Running it
 
@@ -265,8 +270,13 @@ Gates in `gates.human_approval` need a person; a human always merges into the re
   Orchestrator and delegates to the four subagents.
 - **Codex / other agents:** tell the agent "act as `backend` for feature 003, tasks T004–T006";
   AGENTS.md points it at the role card.
-- **OpenClaw:** merge `.agentkit/openclaw/agents.json5` into your `openclaw.json` (see
-  `adapters/openclaw/README.md`). The orchestrator is the only agent allowed to spawn, and only the team.
+- **OpenClaw:** run `agentkit openclaw link` once per machine: it adds this project's agents to
+  `~/.openclaw/openclaw.json` as an `$include` (after asking, with a backup) and can make the Orchestrator the
+  default agent. Add the `OPENCLAW_INCLUDE_ROOTS` line it prints to `~/.openclaw/.env` and restart the gateway
+  once; later syncs are picked up automatically. Agents appear in the Control UI (`/agents`) and
+  `openclaw agents list` as e.g. `Backend · rune` 🛠. Each agent starts in its workspace (instructions only) and
+  is told to `cd` to the project root first. Details: `adapters/openclaw/README.md`.
+  The orchestrator is the only agent allowed to spawn, and only the team.
   `runtime` per role chooses the harness (native OpenClaw, or Claude Code / Codex through ACP).
 
 ## Updating the kit

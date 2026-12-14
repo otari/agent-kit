@@ -336,7 +336,7 @@ def to_toml(cfg: dict, kit_version: str) -> str:
         "targets": "# which runtime files `agentkit sync` generates",
         "roles.orchestrator": "# runtime: openclaw | claude-code | codex | ACP harness id.  model: empty = the runtime's default; claude-code: opus | sonnet | haiku | inherit; openclaw: a provider/model from your OpenClaw config",
         "commands": "# empty = not available in this project",
-        "gates": "# gates that need a recorded human approval",
+        "gates": "# gates that need a recorded human approval; when an agent asks a person (needs_input): one reminder after answer_reminder_hours, blocked after answer_timeout_hours",
         "repos.coordination": "# multi-repo: where specs/state live (path is relative to this folder)",
         "contract": "# multi-repo: API contract between backend and frontend; drives the api-ready gate",
         "jira": "# Jira agent: the only agent that talks to Jira (setup guide: <kit>/adapters/jira/README.md)",
@@ -724,7 +724,8 @@ def run_init(project: Path, kit_version: str, *, name: str | None, interactive: 
         print("  note: 'release' added — a human always merges into the release branch")
         gates.append("release")
     loops = a.text("Max QA ↔ Dev loops before escalating to a human", "3")
-    gates_cfg = {"human_approval": gates, "max_qa_loops": int(loops) if loops.isdigit() else 3}
+    gates_cfg = {"human_approval": gates, "max_qa_loops": int(loops) if loops.isdigit() else 3,
+                 "answer_reminder_hours": 4, "answer_timeout_hours": 72}   # waiting for a person's answer (needs_input)
 
     cfg = {"project": proj}
     if multi:

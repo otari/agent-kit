@@ -86,6 +86,16 @@ def load_config(project: Path) -> dict:
         die(f"{CONFIG_NAME} is not valid TOML: {e}")
     for section in ("project", "roles", "commands", "gates"):
         cfg.setdefault(section, {})
+    gates = cfg["gates"]
+    for key, default in (("answer_reminder_hours", 4), ("answer_timeout_hours", 72)):
+        value = gates.get(key, default)
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            print(f"warning: gates.{key} must be a whole number of hours above 0 — using {default}", file=sys.stderr)
+            value = default
+        gates[key] = value
+    if gates["answer_reminder_hours"] >= gates["answer_timeout_hours"]:
+        print("warning: gates.answer_reminder_hours must be less than answer_timeout_hours — using 4 and 72", file=sys.stderr)
+        gates["answer_reminder_hours"], gates["answer_timeout_hours"] = 4, 72
     for key in ROLES:
         cfg["roles"].setdefault(key, {})
         cfg["roles"][key].setdefault("enabled", True)
@@ -417,6 +427,21 @@ def location_section(cfg: dict, role: str, project: Path, written_into: str, abs
             f"- Specs, plans, tasks and `state.json` are in the coordination repo: {hub}.\n")
 
 
+def where_you_are(root: Path, coord_root: Path | None = None) -> str:
+    """First section of every OpenClaw workspace AGENTS.md: the workspace holds instructions, the code is elsewhere."""
+    lines = ["## Where you are — read first",
+             "- This folder is your **workspace**: it holds only your instructions and skills.",
+             "  Never write code, specs or results here.",
+             f"- The project's code is in the **project root**: `{root}`"]
+    if coord_root is not None and coord_root != root:
+        lines.append(f"- Specs and the feature state are in the coordination repo: `{coord_root}`")
+    lines += [f"- Before any file or shell work, run `cd {root}`",
+              "  (or into the worktree the Orchestrator gives you). Every path below is relative to it.",
+              "- If the project root doesn't exist or you can't reach it, stop and report",
+              '  `blocked` with "project root not reachable". Don\'t search for it or work around it.']
+    return "\n".join(lines) + "\n"
+
+
 def role_context(cfg: dict, role: str, project: Path) -> dict:
     ctx = {k: v for k, v in cfg.items()}
     ctx["kit_version"] = KIT_VERSION
@@ -732,15 +757,16 @@ def cmd_sync(args) -> None:
         oc_dir = f"{OUT_DIR}/openclaw"
         hub.write(f"{oc_dir}/.gitignore", "*\n")
         team_ids = [prefix + ROLES[r][0] for r in active if r != "orchestrator"]
-        entries = []
+        entries = []          # agents.json5 text blocks (commented, for reading / hand merge)
+        entry_map = {}        # the same entries as data → entries.json (the include target)
         for role in active:
             agent_id = ROLES[role][0]
             full_id = prefix + agent_id
             ws = (hub_root / oc_dir / "workspaces" / full_id).resolve()
-            work_root = roots[role_repo(cfg, role)]
-            loc = (location_section(cfg, role, project, "coordination", absolute=True) if multi else
-                   f"\n\n## Project location\nProject root: `{project.resolve()}` — work only inside it (or the worktree you are given).\n")
-            hub.write(f"{oc_dir}/workspaces/{full_id}/AGENTS.md", cards[role] + loc)
+            work_root = roots[role_repo(cfg, role)].resolve()
+            header = where_you_are(work_root, hub_root.resolve() if multi else None)
+            loc = location_section(cfg, role, project, "coordination", absolute=True) if multi else ""
+            hub.write(f"{oc_dir}/workspaces/{full_id}/AGENTS.md", header + "\n" + cards[role] + loc)
             for meta in skills_of.get(role, []):
                 _, md = skill_md(role, meta)
                 hub.write(f"{oc_dir}/workspaces/{full_id}/skills/{meta['name']}/SKILL.md", md)
@@ -750,29 +776,41 @@ def cmd_sync(args) -> None:
             r_cfg = cfg["roles"][role]
             runtime = r_cfg.get("runtime", "openclaw")
             model = r_cfg.get("model") or ""
-            lines = [f"    {{ // {agent_id} — runtime: {runtime}" + (f" — works in {work_root}" if multi else "")
-                     + (f" — skills: {', '.join(m['name'] for m in skills_of.get(role, []))} (in its workspace skills/)" if skills_of.get(role) else "")]
-            lines.append(f'      id: "{full_id}",')
-            lines.append(f'      workspace: "{ws}",')
+            from agentkit_openclaw import ROLE_EMOJI, ROLE_LABEL
+            ident = {"name": f"{ROLE_LABEL[role]} · {cfg['project'].get('name')}", "emoji": ROLE_EMOJI[role]}
+            entry = {"workspace": str(ws), "identity": ident}
+            lines = [f"      // {agent_id} — runtime: {runtime}" + (f" — works in {work_root}" if multi else "")
+                     + (f" — skills: {', '.join(m['name'] for m in skills_of.get(role, []))} (in its workspace skills/)" if skills_of.get(role) else ""),
+                     f"      // workspace = instructions only; code lives in {work_root}",
+                     f"      {json.dumps(full_id)}: {{",
+                     f"        workspace: {json.dumps(str(ws))},",
+                     f"        identity: {{ name: {json.dumps(ident['name'], ensure_ascii=False)}, emoji: {json.dumps(ident['emoji'], ensure_ascii=False)} }},"]
             if model and runtime == "openclaw":
-                lines.append(f'      model: "{model}",   // must be allowed in agents.defaults.models; omit to use the gateway default')
+                entry["model"] = model
+                lines.append(f'        model: {json.dumps(model)},   // must be allowed in agents.defaults.models; omit to use the gateway default')
             elif runtime == "openclaw":
-                lines.append("      // model: not set → the gateway's primary model + fallbacks")
+                lines.append("        // model: not set → the gateway's primary model + fallbacks")
             elif model:
-                lines.append(f'      // model "{model}" is chosen inside the {runtime} harness, not here')
+                lines.append(f'        // model "{model}" is chosen inside the {runtime} harness, not here')
             if role == "orchestrator":
-                lines.append('      tools: { profile: "coding" },   // includes sessions_spawn / subagents')
-                lines.append(f"      subagents: {{ allowAgents: {json.dumps(team_ids)}, requireAgentId: true }},")
+                entry["tools"] = {"profile": "coding"}
+                entry["subagents"] = {"allowAgents": team_ids, "requireAgentId": True}
+                lines.append('        tools: { profile: "coding" },   // includes sessions_spawn / subagents')
+                lines.append(f"        subagents: {{ allowAgents: {json.dumps(team_ids)}, requireAgentId: true }},")
             else:
-                lines.append('      tools: { profile: "coding", deny: ["sessions_spawn", "subagents"] },   // workers never delegate')
+                entry["tools"] = {"profile": "coding", "deny": ["sessions_spawn", "subagents"]}
+                lines.append('        tools: { profile: "coding", deny: ["sessions_spawn", "subagents"] },   // workers never delegate')
             if runtime not in ("openclaw", "", None):
-                lines.append(f'      // TODO: run via ACP harness "{runtime}" — enable ACP + backend plugin, set runtime per your OpenClaw version docs')
-            lines.append("    },")
+                lines.append(f'        // TODO: run via ACP harness "{runtime}" — enable ACP + backend plugin, set runtime per your OpenClaw version docs')
+            lines.append("      },")
             entries.append("\n".join(lines))
-        snippet = (f"// generated by agent-kit v{KIT_VERSION} for {cfg['project'].get('name')} — merge into openclaw.json → agents.list\n"
-                   f"// Verify key names against https://docs.openclaw.ai/tools/subagents for your installed version.\n"
-                   "{\n  agents: {\n    list: [\n" + "\n".join(entries) + "\n    ]\n  }\n}\n")
+            entry_map[full_id] = entry
+        snippet = (f"// generated by agent-kit v{KIT_VERSION} for {cfg['project'].get('name')} — link with: agentkit openclaw link\n"
+                   f"// (or merge agents.entries into openclaw.json by hand). OpenClaw reads {oc_dir}/entries.json (same entries).\n"
+                   f"// Verify key names against https://docs.openclaw.ai/gateway/config-agents for your installed version.\n"
+                   "{\n  agents: {\n    entries: {\n" + "\n".join(entries) + "\n    }\n  }\n}\n")
         hub.write(f"{oc_dir}/agents.json5", snippet)
+        hub.write(f"{oc_dir}/entries.json", json.dumps(entry_map, indent=2, ensure_ascii=False) + "\n")
 
     tag = "[dry-run] " if args.dry_run else ""
     changed = False
@@ -800,6 +838,8 @@ def cmd_sync(args) -> None:
         print(f"warning: {msg}")
     if not changed:
         print("everything up to date")
+    if targets.get("openclaw") and not args.dry_run:
+        openclaw_sync_line(cfg, project)
     else:
         _, untracked, modified = setup_git_state(cfg, hub_root)
         if untracked or modified:
@@ -1071,6 +1111,197 @@ def check_numbering(cfg: dict, home: Path, ok, bad, warn) -> None:
              "branches will repeat it; use \"feature/{id}\"")
 
 
+def tilde(p) -> str:
+    """Show paths under the home folder as ~/…"""
+    s, home = str(p), str(Path.home())
+    return "~" + s[len(home):] if s == home or s.startswith(home + os.sep) else s
+
+
+def check_openclaw(coord_root: Path, m_ok, m_bad, m_warn) -> None:
+    """Doctor, "This machine": do the OpenClaw workspaces exist, and do the generated paths match this folder?"""
+    oc = coord_root / OUT_DIR / "openclaw"
+    entries_file = oc / "entries.json"
+    if not entries_file.exists():
+        m_warn("OpenClaw files not generated on this machine — run `agentkit sync` (they are git-ignored: absolute paths)")
+        return
+    try:
+        entries = json.loads(entries_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        m_bad(f"can't read {tilde(entries_file)}", "agentkit sync")
+        return
+    here = coord_root.resolve()
+    workspaces = [Path(e.get("workspace", "")) for e in entries.values() if isinstance(e, dict)]
+    elsewhere = [w for w in workspaces if here not in w.parents]
+    if elsewhere:
+        old = elsewhere[0]
+        parts = old.parts
+        cut = len(parts) - 1 - list(reversed(parts)).index(".agentkit") if ".agentkit" in parts else None
+        old_root = Path(*parts[:cut]) if cut else old
+        m_bad(f"OpenClaw paths point to {tilde(old_root)}, but the project is at {tilde(here)}",
+              "agentkit sync — OpenClaw reloads it; restart the gateway if not")
+        return
+    n, have = len(workspaces), sum(1 for w in workspaces if (w / "AGENTS.md").is_file())
+    if have == n:
+        m_ok(f"OpenClaw workspaces: {n} of {n} exist on this machine")
+    else:
+        m_bad(f"OpenClaw workspaces: {have} of {n} exist on this machine", "agentkit sync")
+
+
+def openclaw_local(cfg: dict, project: Path):
+    """This project's generated OpenClaw files: (folder, entries.json path, entries map or None, orchestrator id)."""
+    folder = (repo_roots(cfg, project)["coordination"] / OUT_DIR / "openclaw").resolve()
+    entries_file = folder / "entries.json"
+    try:
+        generated = json.loads(entries_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        generated = None
+    orch = next((k for k in (generated or {}) if k.endswith("-" + ROLES["orchestrator"][0]) or k == ROLES["orchestrator"][0]), None)
+    return folder, entries_file, generated, orch
+
+
+RELOAD_NOTE = "OpenClaw picks up changes automatically (can take a few minutes); restart the gateway if the agents don't appear."
+
+
+def check_openclaw_link(cfg: dict, project: Path, m_ok, m_bad, m_warn, m_info) -> None:
+    """Doctor, "This machine": does OpenClaw on this machine know this project's agents?"""
+    import agentkit_openclaw as oc
+    folder, entries_file, generated, orch = openclaw_local(cfg, project)
+    if generated is None:
+        return                                   # check_openclaw already said to run sync
+    conf = oc.load(oc.config_path())
+    st, detail = oc.status(conf, entries_file, generated)
+    where = tilde(conf.path)
+    if st == "no-config":
+        m_info(f"OpenClaw config not found (OpenClaw not on this machine?) — looked at {where}")
+        return
+    if st == "unreadable":
+        m_warn(f"Can't read {where}", "openclaw config validate")
+        return
+    if st == "linked":
+        m_ok(f"OpenClaw: linked (include in {where})")
+    elif st == "merged":
+        m_ok("OpenClaw: merged by hand, ids and paths match")
+    elif st == "not-linked":
+        m_bad("OpenClaw doesn't know this project's agents", "agentkit openclaw link")
+    elif st == "missing":
+        m_bad(f"OpenClaw includes a file that no longer exists: {detail}", "agentkit openclaw link (replaces it)")
+    else:
+        m_bad(f"OpenClaw agents differ from the generated file ({detail})",
+              "agentkit sync, then agentkit openclaw link (or re-merge); restart the gateway if they don't appear")
+    if st in ("linked", "merged") and orch and conf.default_agent() != orch:
+        m_warn(f"Default agent is {conf.default_agent() or 'none'}, not the Orchestrator ({orch})", "agentkit openclaw link")
+    if st == "linked" and not oc.include_roots_covered(folder):
+        m_warn(f"OPENCLAW_INCLUDE_ROOTS doesn't include {tilde(folder)} (checked this shell and ~/.openclaw/.env)",
+               "add it, then restart the gateway once; ignore if set in the gateway service")
+
+
+def openclaw_sync_line(cfg: dict, project: Path) -> None:
+    """After sync: one line on whether OpenClaw knows the agents (AC-25)."""
+    import agentkit_openclaw as oc
+    folder, entries_file, generated, _ = openclaw_local(cfg, project)
+    if generated is None:
+        return
+    conf = oc.load(oc.config_path())
+    st, _ = oc.status(conf, entries_file, generated)
+    if st == "no-config":
+        print("OpenClaw not found on this machine (no openclaw.json) — nothing to link")
+    elif st == "linked":
+        print("OpenClaw: linked ✓")
+    elif st == "merged":
+        print("OpenClaw: merged by hand ✓")
+    elif st in ("missing", "stale", "partial"):
+        print("OpenClaw: linked to an old folder — run agentkit openclaw link")
+    else:
+        print("OpenClaw: not linked — run agentkit openclaw link  (or add this to "
+              f"{tilde(conf.path)}):\n" + oc.include_snippet(entries_file))
+
+
+def cmd_openclaw(args) -> None:
+    """agentkit openclaw link: add this project's agents to OpenClaw, after asking."""
+    import agentkit_openclaw as oc
+    from agentkit_init import Asker
+    project = args.project
+    cfg = load_config(project)
+    if not cfg["targets"].get("openclaw"):
+        die("the OpenClaw target is off — set [targets] openclaw = true in agentkit.toml, then agentkit sync")
+    folder, entries_file, generated, orch = openclaw_local(cfg, project)
+    if generated is None:
+        die(f"{tilde(entries_file)} not found — run agentkit sync first")
+    conf = oc.load(oc.config_path(args.config))
+    where = tilde(conf.path)
+    if conf.state == "missing":
+        die(f"OpenClaw config not found at {where} — is OpenClaw set up on this machine? (or pass --config PATH)")
+    if conf.state == "unreadable" or not conf.editable:
+        print(f"Can't edit {where} safely (comments or formatting would be lost). Add this yourself:\n"
+              + oc.include_snippet(entries_file))
+        sys.exit(1)
+    if args.yes:
+        print("note: --yes doesn't answer these questions; link always asks")
+    asker = Asker(True)
+
+    def ask_yes(question: str) -> bool:
+        try:
+            return asker.yes(question, default=False)
+        except EOFError:
+            print("\nlink needs an answer; run it in a terminal")
+            sys.exit(1)
+        except KeyboardInterrupt:
+            print("\nno change")
+            sys.exit(0)
+
+    st, _ = oc.status(conf, entries_file, generated)
+    bak = None
+    if st == "linked":
+        print(f"already linked ({where})")
+    else:
+        data, changes = oc.plan_link(conf, entries_file, set(generated))
+        stay = list(conf.inline_entries())
+        print(f"In {where}, agents.entries will get:")
+        for c in changes:
+            print(f"  {c}")
+        if stay:
+            print(f"Agents already there stay: {', '.join(stay)}")
+        if not ask_yes(f"Add this include to {where}?"):
+            print("no change")
+            sys.exit(0)
+        bak = oc.backup(conf)
+        oc.write(conf, data)
+        print(f"added — backup of the previous file: {tilde(bak)}")
+        conf = oc.load(conf.path)
+        checked = oc.validate_with_openclaw(conf.path)
+        if checked is None:
+            print("couldn't verify — run: openclaw config validate")
+        elif not checked[0]:
+            for issue in checked[1]:
+                print(f"  {issue}")
+            oc.restore(conf, bak)
+            print(f"restored {where} from backup")
+            sys.exit(1)
+    current = conf.default_agent()
+    if orch and current != orch:
+        q = (f"Make the Orchestrator ({orch}) the default agent?" if not current else
+             f"The default agent is {current}. Replace it with the Orchestrator ({orch})?")
+        if ask_yes(q):
+            if bak is None:
+                bak = oc.backup(conf)
+            oc.write(conf, oc.set_default_agent(conf.data, orch))
+            print(f"default agent: {orch}")
+            checked = oc.validate_with_openclaw(conf.path)
+            if checked is not None and not checked[0]:
+                for issue in checked[1]:
+                    print(f"  {issue}")
+                oc.restore(conf, bak)
+                print(f"restored {where} from backup")
+                sys.exit(1)
+            conf = oc.load(conf.path)
+    if oc.include_roots_covered(folder):
+        print(RELOAD_NOTE)
+    else:
+        print("OpenClaw only reads includes from allowed folders. Add this to ~/.openclaw/.env\n"
+              "(or the gateway service environment), then restart the gateway once:\n"
+              f"  {oc.roots_line(folder)}    (append with \"{os.pathsep}\" if it already has a value)")
+
+
 def cmd_doctor(args) -> None:
     global _REPORT
     project = args.project
@@ -1100,6 +1331,9 @@ def cmd_doctor(args) -> None:
 
     def m_warn(msg, hint=""):
         rep.add("warn", msg, hint, section=MACHINE)
+
+    def m_info(msg, hint=""):
+        rep.add("info", msg, hint, section=MACHINE)
 
     def branch_exists(root: Path, branch: str) -> bool:
         for ref in (branch, f"origin/{branch}"):
@@ -1254,10 +1488,8 @@ def cmd_doctor(args) -> None:
 
     check_models(cfg, m_ok, m_bad, m_warn, header=False)
     if cfg["targets"].get("openclaw"):
-        if (roots["coordination"] / OUT_DIR / "openclaw" / "agents.json5").exists():
-            m_ok("OpenClaw files generated (.agentkit/openclaw/)")
-        else:
-            m_warn("OpenClaw files not generated on this machine — run `agentkit sync` (they are git-ignored: absolute paths)")
+        check_openclaw(roots["coordination"], m_ok, m_bad, m_warn)
+        check_openclaw_link(cfg, project, m_ok, m_bad, m_warn, m_info)
     check_skills(cfg, roots, project, ok, bad, warn)
 
     if cfg.get("jira", {}).get("enabled"):
@@ -1378,9 +1610,14 @@ def main() -> None:
     sub.add_parser("setup", help="install and initialise the spec-driven framework (Spec Kit or OpenSpec), after asking")
     p_sk = sub.add_parser("skills", help="list available skills (or, with --project-view, the skills per agent here)")
     p_sk.add_argument("--project-view", action="store_true", help="show the skills each agent of this project gets")
+    p_oc = sub.add_parser("openclaw", help="connect this project's agents to OpenClaw on this machine")
+    oc_sub = p_oc.add_subparsers(dest="oc_cmd", required=True)
+    p_link = oc_sub.add_parser("link", help="add an include for this project to openclaw.json (asks first; keeps a backup)")
+    p_link.add_argument("--config", help="OpenClaw config (default: $OPENCLAW_CONFIG_PATH or ~/.openclaw/openclaw.json)")
+    p_link.add_argument("--yes", "-y", action="store_true", help="accepted, but link still asks: it changes a file outside the project")
     sub.add_parser("version")
     args = ap.parse_args()
-    {"init": cmd_init, "sync": cmd_sync, "doctor": cmd_doctor, "skills": cmd_skills, "setup": cmd_setup,
+    {"init": cmd_init, "sync": cmd_sync, "doctor": cmd_doctor, "skills": cmd_skills, "setup": cmd_setup, "openclaw": cmd_openclaw,
      "version": lambda a: print(KIT_VERSION)}[args.cmd](args)
 
 

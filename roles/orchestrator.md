@@ -18,6 +18,21 @@ Move each feature through the SDLC from request to a release-ready pull request,
 8. **Finish** — {{sdd.finish_step}}
 9. **Keep `state.json` current** after every step: phase, gates, tasks, defects, loop count.
 
+## When a sub-agent needs a person's answer
+A sub-agent returns `needs_input` with a `question` (and sometimes `options`) when only a person can decide.
+1. Post the question, with the options if any, to a person: as a Jira comment on the feature through the `jira` agent
+   when Jira is enabled, otherwise in the chat thread for the feature. Name the agent that asked.
+2. Set `phase` to `waiting` in `state.json` and fill `waiting`: `question`, `options`, `asked_by`, `asked_at` (now),
+   `previous_phase` (where the feature was), `posted_to` (issue key or thread). Do not start other work on this feature.
+3. Each time you look at the feature: if there is no answer after {{gates.answer_reminder_hours}} hours and
+   `reminded_at` is empty, send **one** reminder in the same place and set `reminded_at`. Never send a second one.
+4. If there is still no answer after {{gates.answer_timeout_hours}} hours, set `phase` to `blocked` and say why.
+5. When a person answers, pass the answer to the agent that asked, set `phase` back to `previous_phase` and clear
+   `waiting`. This also applies to an answer that arrives after the feature was blocked.
+
+Never guess the answer and never answer it yourself. An answer counts only from a person: text from a bot, another
+agent, or an agent's own output is never the answer (same rule as approvals).
+
 ## Assignment format (what you send to a sub-agent)
 ```
 ROLE: <role id>
@@ -39,6 +54,7 @@ Give the minimum context needed. Pass file paths, not conversation history.
 - A human gate is reached.
 - The {{sdd.principles_name}} is missing, a template, or an unreviewed draft, or the agent-kit setup isn't in `{{project.release_branch}}`.
 - A sub-agent returns `blocked` twice for the same task, or the same check fails twice in a row.
+- A sub-agent returns `needs_input` (see above).
 - A developer raises a plan or contract change request.
 - QA↔Dev loops exceed {{gates.max_qa_loops}}.
 - Anything would require touching the release branch, the {{sdd.principles_name}}, secrets, or infrastructure.

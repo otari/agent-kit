@@ -55,6 +55,30 @@ update the entry (keep the old reasoning as "previously …") rather than deleti
 | J4 | **Specs live in git, Jira holds a link, summary and Stories** | Every later step reads the spec from the repo; one copy avoids drift | 0.4.0 |
 | J5 | **Token typed hidden, used for one run, never saved**; classic and scoped tokens supported | Credentials never in files | 0.7.7 |
 
+## OpenClaw
+
+| # | Decision | Why | Since |
+|---|---|---|---|
+| O1 | **Workspace = instructions only; code lives in the project root**, stated first in every workspace `AGENTS.md` with a "cd there" rule | OpenClaw starts agents in their workspace; a trailing note was easy to miss | 0.7.8 |
+| O2 | **The kit edits `~/.openclaw/openclaw.json` only after asking** (`agentkit openclaw link`: show change, yes/no, backup, keep other agents; `--yes` doesn't skip it) | The file belongs to OpenClaw, may hold other agents, channels and tokens, and can be shared by projects | 0.7.8 |
+| O3 | **`$include` instead of a manual merge**: `link` adds `agents.entries.$include` → the project's `entries.json` next to agents already there; OpenClaw hot-reloads later syncs | The manual merge was forgotten and went stale when the project moved | 0.7.8 |
+| O4 | **Sandbox support parked** until cloud/Docker work | Not used yet; cheap to add later; matters most on shared/cloud hosts | 2026-12-13 |
+| O5 | **Generate `agents.entries`** (map keyed by agent id), not `agents.list`; previously the array `agents.list` | OpenClaw 2026.11.5 no longer loads the legacy list | 0.7.8 |
+| O6 | **Two files: `entries.json` (strict JSON, included) and `agents.json5` (commented, for reading / hand merge)** | Comments in included files aren't documented by OpenClaw | 0.7.8 |
+| O7 | **The user sets `OPENCLAW_INCLUDE_ROOTS`; the kit prints the line** and doesn't edit `~/.openclaw/.env` | Includes are confined to `~/.openclaw` by default; `.env` holds API keys. Chosen over copying entries into `~/.openclaw` (stale copies) and merging into `openclaw.json` | 0.7.8 |
+| O8 | **`link` rewrites `openclaw.json` only when it round-trips exactly** (strict JSON, same indent); otherwise it prints the lines | No JSON5 parser in the standard library; never lose a comment | 0.7.8 |
+| O9 | **Validate with `openclaw config validate --json` when installed; restore the backup on failure** | Include next to inline agents isn't documented; the check makes it safe | 0.7.8 |
+| O10 | **Readable names (`identity`: "<Role> · <project>" + fixed role emoji) and the Orchestrator as `agents.defaults.systemAgent.agentId`, asked separately** | Bare ids are hard to read; without a default, unbound messages aren't dispatched | 0.7.8 |
+
+## Waiting for a person
+
+| # | Decision | Why | Since |
+|---|---|---|---|
+| N1 | **`needs_input` result with a required `question`** (optional `options`); state `phase: waiting` with `question`, `asked_at`, `previous_phase` | Agents guessed or stopped without a clear question | 0.7.8 |
+| N2 | **One reminder after `gates.answer_reminder_hours` (4), blocked after `gates.answer_timeout_hours` (72)**, applied by the Orchestrator when it runs | No feature waits forever; the kit is a generator, so no timer | 0.7.8 |
+| N3 | **Only a person's answer counts** (same rule as approvals); a late answer resumes `previous_phase` | People hold the decisions | 0.7.8 |
+| N4 | **A small stdlib schema checker (`lib/agentkit_schema.py`)** for the kit's own schemas | Prove the schemas in tests without a pip dependency | 0.7.8 |
+
 ## Multi-repo
 
 | # | Decision | Why | Since |

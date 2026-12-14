@@ -4,6 +4,7 @@ set -euo pipefail
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
 AK="$KIT/bin/agentkit"
 T="$(mktemp -d)"
+export OPENCLAW_CONFIG_PATH="$T/no-openclaw.json"   # never read this machine's real OpenClaw config
 PKG='{"scripts":{"build":"nuxt build","lint":"eslint ."},"dependencies":{"nuxt":"^4.1.0","vue":"^3.5.0"},"devDependencies":{"typescript":"^5.6.0"}}'
 
 # Nuxt 4: code in app/
