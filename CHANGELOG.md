@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.7.8 — 2026-12-14
+- **OpenClaw agents work in the project, not in their workspace.** Every workspace `AGENTS.md` now starts with
+  "Where you are — read first": the workspace holds only instructions, the code is in the project root, `cd` there
+  before any file or shell work, and report `blocked` ("project root not reachable") if it can't be reached.
+  Multi-repo workspaces name the agent's own repo and the coordination repo
+- **Current OpenClaw format.** Agents are generated as `agents.entries` (keyed by id) instead of the legacy
+  `agents.list`, which OpenClaw 2026.11.5 no longer loads; each gets a readable `identity`
+  (`Backend · <project>` 🛠). New `.agentkit/openclaw/entries.json` (strict JSON) is what OpenClaw includes;
+  `agents.json5` stays as the commented copy
+- **New `agentkit openclaw link [--config PATH]`**, once per machine: shows the change, asks, writes
+  `openclaw.json.bak`, adds `agents.entries.$include` → this project's `entries.json` (agents already there and all
+  other settings stay), runs `openclaw config validate --json` when installed and restores the backup on failure,
+  then offers to make the Orchestrator the default agent (`agents.defaults.systemAgent.agentId`). `--yes` doesn't
+  skip the questions. A file it can't rewrite exactly (comments) gets the lines printed instead. It prints the
+  `OPENCLAW_INCLUDE_ROOTS` line to add to `~/.openclaw/.env`, then restart the gateway once
+- `agentkit sync` ends with `OpenClaw: linked ✓` or what to do. `agentkit doctor` ("This machine"): workspaces exist,
+  paths match the project's folder (✗ after a move), OpenClaw knows the agents (linked / merged by hand / not linked /
+  stale / include file missing / no OpenClaw), `OPENCLAW_INCLUDE_ROOTS`, Orchestrator as default
+- **Agents can ask a person.** New result status `needs_input` with a required `question` (and `options`). The
+  Orchestrator posts it (Jira comment or chat thread), sets the feature to `waiting` in `state.json`, reminds once
+  after `gates.answer_reminder_hours` (default 4) and marks it `blocked` after `gates.answer_timeout_hours`
+  (default 72). Only a person's answer counts. New `[gates]` keys in `init` and the template; older configs get the
+  defaults. Example: `workflow/examples/result.needs_input.json`
+- New `tests/smoke-openclaw.sh`; schemas checked in `tests/smoke.sh` with a small stdlib checker
+  (`lib/agentkit_schema.py`)
+- **Upgrading:** if you merged 0.7.7's `agents.list` into `openclaw.json` by hand, remove those agents (or run
+  `openclaw doctor --fix`), then `agentkit sync` and `agentkit openclaw link`
+
 ## 0.7.7 — 2026-12-11
 - **Jira setup explains the API token and checks the project live.** In the wizard's Jira step, without
   `JIRA_EMAIL` / `JIRA_API_TOKEN` set, it shows how to create a token for the agents' account (where, which

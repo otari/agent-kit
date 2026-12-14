@@ -5,6 +5,14 @@ What's agreed, proposed or parked, with the shape already discussed. Status: **n
 
 ## Next
 
+### Smoke tests on macOS — next
+The suites assume Linux tools: eight places use GNU `sed -i` (BSD `sed` needs `-i ''`), and `smoke-setup.sh` sets
+`PATH=…:/usr/bin:/bin`, so it runs macOS's Python 3.9, which has no `tomllib`. Fix: a portable in-place edit (a small
+`python3` or `perl -pi` helper), keep the Python 3.11+ found first on `PATH`, and replace `! cmd` negative checks
+(they never stop a `set -e` script) with a helper like `nope` in `smoke-openclaw.sh`. Make the suites ignore the
+developer's real `~/.openclaw` (`OPENCLAW_CONFIG_PATH` / `HOME` in a temp folder). Then 0.7.8's "all suites pass"
+holds on macOS too; CI on Linux + macOS stays an idea below.
+
 ### Command names in role cards (command-ownership fix) — next
 The newest framework releases renamed their Claude Code commands: Spec Kit `/speckit-plan` (was `/speckit.plan`),
 OpenSpec `/openspec-propose` (was `/opsx:propose`; the 2.3 core set is propose, explore, apply, archive, sync,
@@ -40,7 +48,21 @@ a plain chat reply. Built together with chat intake (same connection).
 0.7.7 lists projects via the REST API with a token; with `access = atlassian-mcp` the agents use MCP and the token
 is only for checks. Consider a check path that doesn't need a token.
 
+## Shipped
+
+- **0.7.8** — OpenClaw workspaces ("Where you are", project root first), `agents.entries` + `entries.json`,
+  `agentkit openclaw link` (include, backup, validate, default agent), doctor link checks, readable names;
+  `needs_input` + `waiting` (reminder 4 h, timeout 72 h). Spec: `specs/20261213-191822-openclaw-link-needs-input/`.
+
 ## Parked
+
+### OpenClaw sandbox support — parked (2026-12-13)
+OpenClaw can run an agent's tools in a container. Then the project root must be mounted read-write, the stack's tools
+(PHP/Composer, Go, Node, specify/openspec, git) must be in the image, network and secrets must be available. Without
+kit support those failures look like agent mistakes. Parked: nobody uses the sandbox yet; running without it on a
+local machine with a trusted team is acceptable. Revisit with cloud OpenClaw / `agentkit image` (sandbox matters there:
+hosts hold deploy keys, chat intake is less trusted). Minimal version when revisited: config note, doctor warning,
+role-card line "report blocked: project root not reachable (sandbox?)".
 
 ### Engineering-practice skills adapted from obra/superpowers — parked
 Take only what doesn't collide, rewritten as agent-kit packs (MIT notice travels with them; packs live in the kit,
@@ -62,7 +84,14 @@ Architect, Next.js Developer, React Expert, NestJS Expert, Playwright Expert, Te
 Guardian, Debugging Wizard. Leave: Feature Forge, workflow commands, Fullstack Guardian, Atlassian MCP skill. No Nuxt,
 SvelteKit or Cypress there — keep ours. Decide together with superpowers as one "external skill sources" design.
 
-## Ideas (from the technical review)
+## Ideas
+- **Cloud OpenClaw per developer**: clone the repo on the host, git is the sync channel, run `agentkit sync` +
+  `agentkit openclaw link` there; secrets only at runtime.
+- **Assignee-based Jira intake** for per-developer hosts: each host picks up issues assigned to its developer.
+- **`agentkit image`**: a Docker image generated from detection (OpenClaw + PHP/Go/Node versions + tools); pairs
+  with sandbox support.
+
+### From the technical review
 - Enforce role boundaries by tooling: per-role path allow-lists (Claude Code hooks, OpenClaw tool policy) and a CI
   check that validates `state.json` and result reports.
 - CI: smoke tests on Linux, macOS, Windows; pytest for detection and rendering.

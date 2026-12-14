@@ -20,6 +20,14 @@ for f in orchestrator product-owner backend frontend qa; do test -f .agentkit/ro
 test -f .claude/commands/orchestrate.md && test -f .agentkit/openclaw/agents.json5
 grep -q "api-ready" .agentkit/roles/orchestrator.md
 grep -q "add-dir ../rune-backend" .claude/commands/orchestrate.md
+# OpenClaw workspaces start with "Where you are": the agent's own repo root + the coordination repo (AC-3)
+COORD="$(pwd -P)"; BE="$(cd "$B/rune-backend" && pwd -P)"
+WS=$(ls -d .agentkit/openclaw/workspaces/*-backend); A="$WS/AGENTS.md"
+[ "$(head -1 "$A")" = "## Where you are — read first" ]
+grep -q "project root\*\*: \`$BE\`" "$A"
+grep -q "coordination repo: \`$COORD\`" "$A"
+grep -q "^## Location" "$A"                                  # multi-repo location details kept at the end
+if grep -q "## Project location" "$A"; then echo "FAIL: old location section" >&2; exit 1; fi
 # backend repo: only backend
 test -f "$B/rune-backend/.claude/agents/backend.md"
 test ! -f "$B/rune-backend/.claude/agents/frontend.md"
