@@ -33,7 +33,7 @@ One person runs the wizard once per project and commits the result; it detects w
 
 ```bash
 # once per machine
-git clone <your-remote>/agent-kit ~/tools/agent-kit
+git clone https://github.com/otari/agent-kit.git ~/tools/agent-kit
 ln -s ~/tools/agent-kit/bin/agentkit ~/.local/bin/agentkit
 
 # once per project
