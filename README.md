@@ -31,7 +31,8 @@ agent-kit/
 
 ```bash
 # once: get the kit and put the CLI on your PATH
-git clone <your-remote>/agent-kit ~/tools/agent-kit
+# using a fork or an internal mirror? clone that URL instead
+git clone https://github.com/otari/agent-kit.git ~/tools/agent-kit
 ln -s ~/tools/agent-kit/bin/agentkit ~/.local/bin/agentkit
 
 # in any project
